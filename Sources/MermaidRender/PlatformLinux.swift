@@ -3,10 +3,10 @@
 // On Apple platforms MermaidRender draws with CoreGraphics/CoreText and its
 // types come from AppKit/UIKit. On Linux there is no CoreGraphics; this file
 // vends the same *surface* the shared drawing code expects — `PlatformColor`,
-// `PlatformFont`, `PlatformImage`, `resolvedCGColor`, plus an adapter that
-// gives Silica's `CGContext` the exact Apple-CoreGraphics method names the
-// renderer calls — backed by Silica (Cairo/FontConfig). The per-diagram
-// drawing code is then identical across platforms.
+// `PlatformFont`, `PlatformImage`, `resolvedCGColor`, plus the CoreGraphics
+// names and spellings the renderer calls, spelled back onto Silica
+// (Cairo/FontConfig) by the type aliases and the adapter below. The
+// per-diagram drawing code is then identical across platforms.
 //
 // `canImport(SilicaCairo)` is true only where the Linux backend is linked
 // (see Package.swift's platform-conditioned dependency), so it is the precise
@@ -14,12 +14,29 @@
 #if canImport(SilicaCairo) && !canImport(AppKit) && !canImport(UIKit)
 import Foundation
 // Re-export the Silica stack module-wide so the shared render files (whose
-// CoreGraphics imports are Apple-only) see CGContext/CGColor/CGPath/CGFont,
-// CairoContext, and Cairo.Surface on Linux without importing them each.
+// CoreGraphics imports are Apple-only) see the CoreGraphics names aliased
+// below, the Cairo-backed context, and Cairo.Surface on Linux without
+// importing them each.
 @_exported import Silica
 @_exported import SilicaCairo
 @_exported import Cairo
 import MermaidLayout
+
+// MARK: - CoreGraphics names over Silica's API
+//
+// Silica draws a CoreGraphics surface under its own, unprefixed names
+// (`GraphicsContext`, `Path`, `Color`, `Font`) with `Double` coordinates. The
+// shared renderer is written against CoreGraphics' names on every platform, so
+// the Linux layer holds those names onto Silica's: the drawing types alias
+// outright, and `CGPath` (below) is a reference wrapper because Silica's `Path`
+// is a value type. Coordinates stay `Double` here and convert at the boundary
+// — the shared code's geometry is Foundation's, whose `CGFloat` is its own type
+// on Linux.
+typealias CGContext = Silica.GraphicsContext
+typealias CGColor = Silica.Color
+typealias CGLineCap = Silica.LineCap
+typealias CGLineJoin = Silica.LineJoin
+typealias CGAffineTransform = Silica.AffineTransform
 
 // MARK: - Platform color
 
@@ -70,23 +87,23 @@ func rgbStatic(_ hex: UInt32, alpha: CGFloat = 1) -> PlatformColor {
 /// API parity with the Apple backend.)
 func themeDynamic(light: PlatformColor, dark: PlatformColor) -> PlatformColor { light }
 
-/// The color as a Silica `CGColor` for fills/strokes. Unlike the AppKit twin
+/// The color as a Silica `Color` for fills/strokes. Unlike the AppKit twin
 /// (`Platform.swift`), no sRGB / appearance resolution is needed: `PlatformColor`
 /// is already a fixed sRGB value here.
-func resolvedCGColor(_ color: PlatformColor) -> Silica.CGColor {
-    Silica.CGColor(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha)
+func resolvedCGColor(_ color: PlatformColor) -> Silica.Color {
+    Silica.Color(red: Double(color.red), green: Double(color.green),
+                 blue: Double(color.blue), alpha: Double(color.alpha))
 }
 
 // MARK: - Platform font
 
 /// The Apple backend uses `NSFont`/`UIFont` + CoreText. On Linux fonts are
-/// resolved by FontConfig via Silica's `CGFont`; this thin type carries a
-/// weight and resolves a cached family, so the shared code's
-/// `PlatformFont.Weight` references compile and Linux text uses the same font
-/// as its measurement.
+/// resolved by FontConfig via Silica; this thin type carries a weight and
+/// resolves a cached family, so the shared code's `PlatformFont.Weight`
+/// references compile and Linux text uses the same font as its measurement.
 public struct PlatformFont: Sendable {
     public enum Weight: Sendable { case regular, medium, semibold, bold }
-    /// The system font's name for a weight, passed to `CGFont(name:)`.
+    /// The system font's name for a weight, passed to `FontCache`.
     /// "DejaVu Sans" is present in the minimal container image; FontConfig
     /// substitutes the platform's default sans otherwise. Medium and semibold
     /// aren't distinguished from regular/bold here — FontConfig has no closer
@@ -107,35 +124,61 @@ public struct PlatformFont: Sendable {
     }
 }
 
-/// Process-wide cache of FontConfig-resolved fonts. The `NSLock` fully guards
-/// the dictionary; the cached `CGFont` values are then used concurrently by the
-/// async render path (`renderImage` runs on a detached task), each drawing into
-/// its own context but sharing the font. That is sound because the underlying
+/// A FontConfig-resolved face, in the metric shape the shared renderer
+/// measures with: `ascent` and `descent` are fractions of the em, descent
+/// negative below the baseline. (Silica's `Font` reports points at a size
+/// instead, so the drawing path asks for a size.)
+struct LinuxFont {
+    let face: any Silica.FontFace
+
+    /// Ascent above the baseline, as a fraction of the em (positive).
+    var ascent: CGFloat { CGFloat(face.ascent) }
+
+    /// Descent below the baseline, as a fraction of the em (negative).
+    var descent: CGFloat { CGFloat(face.descent) }
+
+    /// This face at `size` points.
+    func atSize(_ size: CGFloat) -> Silica.Font {
+        Silica.Font(face: face, size: Double(size))
+    }
+
+    /// The width of `text` at `fontSize`, in points.
+    func singleLineWidth(text: String, fontSize: CGFloat) -> CGFloat {
+        CGFloat(atSize(fontSize).width(of: text))
+    }
+}
+
+/// Process-wide cache of FontConfig-resolved faces. The `NSLock` fully guards
+/// the dictionary; the cached faces are then used concurrently by the async
+/// render path (`renderImage` runs on a detached task), each drawing into its
+/// own context but sharing the face. That is sound because the underlying
 /// Cairo `ScaledFont` / FreeType face carry their own internal locking — the
 /// `@unchecked Sendable` rests on that library guarantee, not on this lock,
 /// which only protects the `store` dictionary.
 private final class FontCache: @unchecked Sendable {
     static let shared = FontCache()
-    private var store: [String: Silica.CGFont] = [:]
+    private var store: [String: LinuxFont] = [:]
     private let lock = NSLock()
-    func font(_ name: String) -> Silica.CGFont? {
+    func font(_ name: String) -> LinuxFont? {
         lock.lock(); defer { lock.unlock() }
         if let f = store[name] { return f }
-        guard let f = Silica.CGFont(name: name) else { return nil }
-        store[name] = f
-        return f
+        // The size is only the em the metrics are fractions of; a draw sets its own.
+        guard let f = Silica.Font(name: name, size: 1) else { return nil }
+        let font = LinuxFont(face: f.face)
+        store[name] = font
+        return font
     }
 }
 
 /// The render's font at `weight`: the theme's family when FontConfig really
-/// has it, else the system font (DejaVu Sans) — the very font object a render
+/// has it, else the system font (DejaVu Sans) — the very face a render
 /// without a family uses, so a missing family renders byte-identically.
 /// FontConfig always answers a family it lacks with a substitute, so the face
 /// it resolved is checked against the name asked for. (A family whose name
 /// has a `-` can't be named in Silica's syntax, so it falls back too.)
-func linuxFont(_ weight: PlatformFont.Weight) -> Silica.CGFont? {
+func linuxFont(_ weight: PlatformFont.Weight) -> LinuxFont? {
     if let family = DiagramRenderer.fontFamily, let font = FontCache.shared.font(PlatformFont.face(family, weight)),
-       font.handle.fullName.lowercased().hasPrefix(family.lowercased()) {
+       font.face.fullName.lowercased().hasPrefix(family.lowercased()) {
         return font
     }
     return FontCache.shared.font(PlatformFont.familyName(weight))
@@ -184,63 +227,162 @@ public struct PlatformImage: @unchecked Sendable {
     }
 }
 
-// MARK: - CGContext adapter (Apple-CoreGraphics method names over Silica)
+// MARK: - Geometry conversion (Foundation's CG types to Silica's)
 
-extension Silica.CGContext {
-    /// Graphics-state stack (Silica spells these `save`/`restore`, throwing).
-    func saveGState() { try? save() }
-    func restoreGState() { try? restore() }
+// The shared renderer's geometry is Foundation's: `CGPoint`, `CGRect` and
+// `CGFloat` are their own types on Linux, not `Double`. Silica takes its own
+// (Double-backed) geometry, so the two meet here.
 
-    /// Rotation (Silica: `rotateBy`).
-    func rotate(by angle: CGFloat) { rotateBy(angle) }
-
-    /// Line attributes Silica exposes as properties, not setters.
-    func setLineJoin(_ join: CGLineJoin) { lineJoin = join }
-    func setLineCap(_ cap: CGLineCap) { lineCap = cap }
-
-    /// Rect/ellipse convenience that bypass the current path on Apple.
-    func fill(_ rect: CGRect) { beginPath(); addRect(rect); fillPath(using: .winding) }
-    func stroke(_ rect: CGRect) { beginPath(); addRect(rect); strokePath() }
-    func fillEllipse(in rect: CGRect) { beginPath(); addEllipse(in: rect); fillPath(using: .winding) }
-    func strokeEllipse(in rect: CGRect) { beginPath(); addEllipse(in: rect); strokePath() }
-
-    /// No-argument fill (Apple's default winding-rule fill).
-    func fillPath() { fillPath(using: .winding) }
+private extension CGPoint {
+    var silica: Silica.Point { Silica.Point(x: Double(x), y: Double(y)) }
 }
 
-// MARK: - CGPath convenience initializers (Apple-shaped, over CGMutablePath)
+private extension CGSize {
+    var silica: Silica.Size { Silica.Size(width: Double(width), height: Double(height)) }
+}
 
-extension Silica.CGPath {
-    /// A rounded rectangle, corners approximated with quad curves — a parabolic
-    /// stand-in for the circular quarter-arc, since Silica's `CGMutablePath` has
-    /// no arc primitive. Imperceptible at the small corner radii (~4–8pt) the
-    /// renderer uses. `cornerWidth`/`cornerHeight` are clamped to half the rect;
-    /// `transform` is accepted for call-site parity and unused (every renderer
-    /// call passes nil).
-    public convenience init(roundedRect rect: CGRect, cornerWidth: CGFloat,
-                            cornerHeight: CGFloat, transform: UnsafePointer<CGAffineTransform>? = nil) {
-        let rx = Swift.min(cornerWidth, rect.width / 2)
-        let ry = Swift.min(cornerHeight, rect.height / 2)
-        let p = CGMutablePath()
-        let minX = rect.minX, maxX = rect.maxX, minY = rect.minY, maxY = rect.maxY
-        p.move(to: CGPoint(x: minX + rx, y: minY))
-        p.addLine(to: CGPoint(x: maxX - rx, y: minY))
-        p.addQuadCurve(to: CGPoint(x: maxX, y: minY + ry), control: CGPoint(x: maxX, y: minY))
-        p.addLine(to: CGPoint(x: maxX, y: maxY - ry))
-        p.addQuadCurve(to: CGPoint(x: maxX - rx, y: maxY), control: CGPoint(x: maxX, y: maxY))
-        p.addLine(to: CGPoint(x: minX + rx, y: maxY))
-        p.addQuadCurve(to: CGPoint(x: minX, y: maxY - ry), control: CGPoint(x: minX, y: maxY))
-        p.addLine(to: CGPoint(x: minX, y: minY + ry))
-        p.addQuadCurve(to: CGPoint(x: minX + rx, y: minY), control: CGPoint(x: minX, y: minY))
-        p.closeSubpath()
-        self.init(elements: p.elements)
+private extension CGRect {
+    var silica: Silica.Rect {
+        Silica.Rect(x: Double(minX), y: Double(minY), width: Double(width), height: Double(height))
+    }
+}
+
+// MARK: - Cairo contexts (the shape the shared renderer builds contexts in)
+
+/// What the shared renderer creates its Linux contexts with, as Silica's old
+/// `CairoContext` was: a Cairo renderer behind a graphics context, `flipped`
+/// being the top-left origin with y down that the shared draw code assumes.
+typealias CairoContext = Silica.GraphicsContext
+
+extension Silica.GraphicsContext {
+    /// A context drawing into `surface`, `size` points across.
+    convenience init(surface: Cairo.Surface, size: CGSize, flipped: Bool) throws {
+        try self.init(CairoRenderer(surface: surface, size: size.silica),
+                      origin: flipped ? .topLeft : .bottomLeft)
+    }
+
+    /// A context drawing one page of a PDF at `url`, `size` points a page.
+    convenience init(pdf url: URL, size: CGSize) throws {
+        try self.init(CairoRenderer(pdf: url, size: size.silica), origin: .topLeft)
+    }
+}
+
+// MARK: - CGPath (a reference path over Silica's value type)
+
+/// A path in the shape the shared renderer builds. CoreGraphics' `CGPath` and
+/// `CGMutablePath` are one reference type there, and every call site here
+/// either builds a path element by element before drawing it or fills one
+/// straight onto a context; Silica's `Path` is a value type whose builders
+/// mutate, which the draw code's `let path = CGMutablePath()` can't. This holds
+/// one and vends CoreGraphics' spellings.
+final class CGPath {
+    private(set) var path = Silica.Path()
+
+    init() {}
+
+    /// A rounded rectangle, with Silica's cubic corners. `transform` is
+    /// accepted for call-site parity and unused (every call passes nil).
+    init(roundedRect rect: CGRect, cornerWidth: CGFloat, cornerHeight: CGFloat,
+         transform: UnsafePointer<CGAffineTransform>? = nil) {
+        path.addRoundedRect(in: rect.silica,
+                            cornerSize: Silica.Size(width: Double(cornerWidth),
+                                                    height: Double(cornerHeight)))
     }
 
     /// An ellipse inscribed in `rect`.
-    public convenience init(ellipseIn rect: CGRect, transform: UnsafePointer<CGAffineTransform>? = nil) {
-        let p = CGMutablePath()
-        p.addEllipse(in: rect)
-        self.init(elements: p.elements)
+    init(ellipseIn rect: CGRect, transform: UnsafePointer<CGAffineTransform>? = nil) {
+        path.addEllipse(in: rect.silica)
     }
+
+    func move(to point: CGPoint) { path.move(to: point.silica) }
+
+    func addLine(to point: CGPoint) { path.addLine(to: point.silica) }
+
+    func addQuadCurve(to point: CGPoint, control: CGPoint) {
+        path.addQuadCurve(to: point.silica, control: control.silica)
+    }
+
+    func addCurve(to point: CGPoint, control1: CGPoint, control2: CGPoint) {
+        path.addCurve(to: point.silica, control1: control1.silica, control2: control2.silica)
+    }
+
+    func closeSubpath() { path.closeSubpath() }
+}
+
+/// CoreGraphics' mutable twin of `CGPath` — the same type, as above.
+typealias CGMutablePath = CGPath
+
+// MARK: - CGContext adapter (CoreGraphics' spellings over Silica's context)
+
+/// The shared renderer calls CoreGraphics' methods with Foundation geometry;
+/// Silica's context takes its own geometry and `Double`, so those spellings are
+/// restored here. `@_disfavoredOverload` keeps the literal call sites
+/// (`setLineWidth(1)`, `setLineDash(phase: 0, lengths: [4, 3])`) on Silica's
+/// `Double` methods rather than making them ambiguous.
+extension Silica.GraphicsContext {
+    /// Draws `text` with the current font and fill color, the text matrix's
+    /// translation being the line's top-left corner in a y-down context — what
+    /// Silica's old `show(text:)` did, and what the shared text drawing
+    /// positions against.
+    func show(text: String) {
+        draw(text, at: textPosition, anchor: .topLeading)
+    }
+
+    /// The current font's size (Silica spells the setter `setFontSize`).
+    var fontSize: CGFloat {
+        get { CGFloat(font?.size ?? 0) }
+        set { setFontSize(Double(newValue)) }
+    }
+
+    /// Draws in `font`; `fontSize` then sets the size it draws at.
+    func setFont(_ font: LinuxFont) { self.font = font.atSize(1) }
+
+    func move(to point: CGPoint) { move(to: point.silica) }
+
+    func addLine(to point: CGPoint) { addLine(to: point.silica) }
+
+    func addQuadCurve(to point: CGPoint, control: CGPoint) {
+        addQuadCurve(to: point.silica, control: control.silica)
+    }
+
+    func addCurve(to point: CGPoint, control1: CGPoint, control2: CGPoint) {
+        addCurve(to: point.silica, control1: control1.silica, control2: control2.silica)
+    }
+
+    func addRect(_ rect: CGRect) { addRect(rect.silica) }
+
+    func addEllipse(in rect: CGRect) { addEllipse(in: rect.silica) }
+
+    func addArc(center: CGPoint, radius: CGFloat, startAngle: CGFloat,
+                endAngle: CGFloat, clockwise: Bool) {
+        addArc(center: center.silica, radius: Double(radius),
+               startAngle: Double(startAngle), endAngle: Double(endAngle), clockwise: clockwise)
+    }
+
+    func addArc(tangent1End: CGPoint, tangent2End: CGPoint, radius: CGFloat) {
+        addArc(tangent1End: tangent1End.silica, tangent2End: tangent2End.silica,
+               radius: Double(radius))
+    }
+
+    /// Adds a built path to the current path.
+    func addPath(_ path: CGPath) { addPath(path.path) }
+
+    /// Rect/ellipse painting, which the shared code calls with Foundation rects.
+    func fill(_ rect: CGRect) { fill(rect.silica) }
+    func stroke(_ rect: CGRect) { stroke(rect.silica) }
+    func fillEllipse(in rect: CGRect) { fillEllipse(in: rect.silica) }
+    func strokeEllipse(in rect: CGRect) { strokeEllipse(in: rect.silica) }
+
+    @_disfavoredOverload func setLineWidth(_ width: CGFloat) { setLineWidth(Double(width)) }
+
+    @_disfavoredOverload func translateBy(x: CGFloat, y: CGFloat) {
+        translateBy(x: Double(x), y: Double(y))
+    }
+
+    @_disfavoredOverload func scaleBy(x: CGFloat, y: CGFloat) {
+        scaleBy(x: Double(x), y: Double(y))
+    }
+
+    @_disfavoredOverload func rotate(by angle: CGFloat) { rotate(by: Double(angle)) }
 }
 #endif
