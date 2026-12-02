@@ -113,6 +113,61 @@ final class ParseDiagnosticsTests: XCTestCase {
         XCTAssertEqual(d.line, 3)
     }
 
+    // MARK: Header words (#125)
+
+    /// #125: `parseBody` dispatches on a prefix, so `mindmapx` draws as a
+    /// mindmap and `pieChart` as a pie. The body still draws, and `diagnose`
+    /// says the type was a guess, as it does for a flowchart's near miss
+    /// (`graphics LR`).
+    func testHeaderThatOnlyBeginsWithAKnownTypeNameIsNoted() throws {
+        let mindmapx = "mindmapx\n  root((Client))\n    API\n    DB"
+        XCTAssertNotNil(MermaidParser.parse(mindmapx))
+        let mapNote = try XCTUnwrap(MermaidParser.diagnose(mindmapx).first)
+        XCTAssertEqual(MermaidParser.diagnose(mindmapx).map(\.severity), [.note])
+        XCTAssertEqual(mapNote.line, 1)
+        XCTAssertEqual(mapNote.message, "unknown header 'mindmapx'; read as a mindmap")
+
+        let pieChart = "pieChart\n  \"API\" : 60\n  \"DB\" : 40"
+        XCTAssertNotNil(MermaidParser.parse(pieChart))
+        let pieNote = try XCTUnwrap(MermaidParser.diagnose(pieChart).first)
+        XCTAssertEqual(MermaidParser.diagnose(pieChart).map(\.severity), [.note])
+        XCTAssertEqual(pieNote.line, 1)
+        XCTAssertEqual(pieNote.message, "unknown header 'pieChart'; read as a pie chart")
+
+        // The comment/front-matter lines above the header don't move the line.
+        XCTAssertEqual(MermaidParser.diagnose("---\ntitle: T\n---\n%% note\nsequenceDiagramX\n  A->>B: hi").map(\.line), [5])
+    }
+
+    /// #125: some headers carry more than the type's name on the header line
+    /// (`pie showData`, `pie title …`) and some are a longer spelling of it
+    /// (`stateDiagram-v2`, `xychart-beta`, `C4Container`). The check is on
+    /// where the header's first word ends, so each of these reads without a
+    /// note.
+    func testLegitimateHeaderSpellingsGetNoNote() {
+        for source in ["pie showData\n  \"a\" : 1", "pie title Pets\n  \"a\" : 1",
+                       "stateDiagram\n  A --> B", "stateDiagram-v2\n  A --> B",
+                       "C4Context\n  Person(a, \"A\")", "C4Container\n  Person(a, \"A\")",
+                       "C4Component\n  Person(a, \"A\")", "C4Dynamic\n  Person(a, \"A\")",
+                       "C4Deployment\n  Person(a, \"A\")",
+                       "xychart-beta\n  bar [1, 2]", "packet-beta\n  0-7: \"A\"",
+                       "radar-beta\n  axis a, b\n  curve x{1, 2}", "treemap-beta\n  \"Root\"\n    \"Leaf\": 1",
+                       "block-beta\n  a[\"A\"]", "mindmap\n  root((R))", "sankey-beta\n  a,b,1"] {
+            XCTAssertNotNil(MermaidParser.parse(source), source)
+            XCTAssertEqual(MermaidParser.diagnose(source), [], source)
+        }
+    }
+
+    /// #125: a flowchart's near miss already reads this way; the other types
+    /// now say the same thing, and nothing else is corrected by guesswork.
+    func testHeaderNearMissesReadLikeAFlowcharts() {
+        XCTAssertEqual(MermaidParser.diagnose("graphics LR\n  Client --> API").map(\.message),
+                       ["unknown header 'graphics'; read as a flowchart"])
+        XCTAssertEqual(MermaidParser.diagnose("gitGraphx\n  commit").map(\.message),
+                       ["unknown header 'gitGraphx'; read as a git graph"])
+        // A header that isn't a type at all stays an error, not a note.
+        XCTAssertEqual(MermaidParser.diagnose("nonesuchDiagram\n  a").map(\.severity), [.error])
+    }
+
     func testOversizeSourceNamesTheCap() throws {
         let big = "flowchart TD\n" + String(repeating: " a --> b\n", count: 10_000)
         let d = try XCTUnwrap(MermaidParser.diagnose(big).first)

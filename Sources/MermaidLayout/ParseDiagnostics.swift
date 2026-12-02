@@ -39,9 +39,60 @@ extension MermaidParser {
         "block-beta",
     ]
 
-    /// Explains a source that `parse` rejects, or, for a flowchart it accepts,
-    /// notes what it left out, or that it has nothing to draw (`.note`s;
-    /// other types return `[]` once they parse). Deliberately cheap — safe to call on every parse to build an
+    /// The header words each dispatched type reads, in the order `parseBody`
+    /// tries them, with the name a note calls the type by. A type's own words
+    /// include the spellings that carry more on the header line — `pie` for
+    /// `pie showData`/`pie title …`, `stateDiagram-v2`, `xychart-beta` — so a
+    /// legitimate suffix isn't mistaken for another word. The flowchart family
+    /// isn't here: `parseFlowchart` words its own header note.
+    private static let headerWords: [(prefix: String, words: [String], readAs: String)] = [
+        ("sequenceDiagram", ["sequenceDiagram"], "sequence diagram"),
+        ("pie", ["pie"], "pie chart"),
+        ("stateDiagram", ["stateDiagram", "stateDiagram-v2"], "state diagram"),
+        ("classDiagram", ["classDiagram", "classDiagram-v2"], "class diagram"),
+        ("erDiagram", ["erDiagram"], "ER diagram"),
+        ("gantt", ["gantt"], "gantt chart"),
+        ("timeline", ["timeline"], "timeline"),
+        ("mindmap", ["mindmap"], "mindmap"),
+        ("journey", ["journey"], "user journey"),
+        ("quadrantChart", ["quadrantChart"], "quadrant chart"),
+        ("packet", ["packet", "packet-beta"], "packet diagram"),
+        ("xychart", ["xychart", "xychart-beta"], "xy chart"),
+        ("kanban", ["kanban"], "kanban board"),
+        ("radar", ["radar", "radar-beta"], "radar chart"),
+        ("treeView", ["treeView", "treeView-beta"], "tree view"),
+        ("venn", ["venn", "venn-beta"], "venn diagram"),
+        ("cynefin", ["cynefin", "cynefin-beta"], "cynefin diagram"),
+        ("ishikawa", ["ishikawa", "ishikawa-beta"], "ishikawa diagram"),
+        ("eventmodeling", ["eventmodeling"], "eventmodeling diagram"),
+        ("swimlane", ["swimlane", "swimlane-beta"], "swimlane diagram"),
+        ("wardley", ["wardley", "wardley-beta"], "wardley map"),
+        ("treemap", ["treemap", "treemap-beta"], "treemap"),
+        ("gitGraph", ["gitGraph"], "git graph"),
+        ("sankey", ["sankey", "sankey-beta"], "sankey diagram"),
+        ("requirementDiagram", ["requirementDiagram"], "requirement diagram"),
+        ("zenuml", ["zenuml"], "ZenUML sequence"),
+        ("C4", ["C4Context", "C4Container", "C4Component", "C4Dynamic", "C4Deployment"], "C4 diagram"),
+        ("architecture", ["architecture", "architecture-beta"], "architecture diagram"),
+        ("block-beta", ["block-beta"], "block diagram"),
+    ]
+
+    /// A note for a header whose first word isn't a spelling the dispatched
+    /// type reads (`mindmapx`, `pieChart`), or nil when it reads as written.
+    /// `parseBody` matches a prefix on purpose — the body usually still draws —
+    /// so a host that only parses never loses the diagram, and this is how
+    /// `diagnose` tells it the type was a guess.
+    private static func unknownHeaderNote(_ header: String, line: Int) -> ParseDiagnostic? {
+        let word = String(header.split(whereSeparator: \.isWhitespace).first ?? "")
+        guard let type = headerWords.first(where: { word.hasPrefix($0.prefix) }),
+              !type.words.contains(word) else { return nil }
+        return .init(severity: .note, line: line,
+                     message: "unknown header '\(word)'; read as a \(type.readAs)")
+    }
+
+    /// Explains a source that `parse` rejects, or, for a source it accepts,
+    /// notes what it left out, what it has nothing to draw for, and a header
+    /// that only began with a type's name (`.note`s). Deliberately cheap — safe to call on every parse to build an
     /// error UI, a log line, or a host's "show the source instead" check:
     ///
     /// ```swift
@@ -70,7 +121,7 @@ extension MermaidParser {
         let headerLine = headerIndex + 1
         let headerWord = String(header.split(separator: " ").first ?? "")
 
-        if parse(source) != nil { return setAsideNotes(source) }
+        if parse(source) != nil { return notesForParsedSource(source) }
 
         // The header was recognized but the parse still failed: either the
         // flowchart edge cap, or a body the type parser couldn't use.
@@ -101,12 +152,14 @@ extension MermaidParser {
 
     /// A `.note` for each statement a flowchart that parses set aside, and for
     /// each statement an unquoted `[` or `(` folded the lines after it into, at
-    /// the line the statement starts on; `[]` for every other type.
-    private static func setAsideNotes(_ source: String) -> [ParseDiagnostic] {
-        let body = strippingMetadata(from: source).lines
-            .map { (text: $0.text.trimmingCharacters(in: .whitespaces), line: $0.line) }
-            .filter { !$0.text.isEmpty && !$0.text.hasPrefix("%%") }
-        guard let header = body.first?.text, header.hasPrefix("graph") || header.hasPrefix("flowchart") else { return [] }
+    /// the line the statement starts on; for any other type, one for a header
+    /// whose word isn't a spelling of the type it dispatched to.
+    private static func notesForParsedSource(_ source: String) -> [ParseDiagnostic] {
+        let body = contentLines(source)
+        guard let header = body.first else { return [] }
+        guard header.text.hasPrefix("graph") || header.text.hasPrefix("flowchart") else {
+            return unknownHeaderNote(header.text, line: header.line).map { [$0] } ?? []
+        }
 
         // Each statement, with the line it starts on and whether an unquoted
         // opener folded the lines after it into its label.
@@ -140,6 +193,15 @@ extension MermaidParser {
                                          message: "the flowchart has no nodes, so there's nothing to draw; it renders empty")))
         }
         return notes.sorted { $0.order < $1.order }.map(\.note)
+    }
+
+    /// The source's body lines as the parsers see them — front matter and the
+    /// `accTitle:`/`accDescr:` statements stripped, blanks and `%%` comments
+    /// dropped, each trimmed — with its 1-based line in the source.
+    private static func contentLines(_ source: String) -> [(text: String, line: Int)] {
+        strippingMetadata(from: source).lines
+            .map { (text: $0.text.trimmingCharacters(in: .whitespaces), line: $0.line) }
+            .filter { !$0.text.isEmpty && !$0.text.hasPrefix("%%") }
     }
 
     /// The prefix `parse` actually matches for a canonical header ("pie"

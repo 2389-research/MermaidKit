@@ -218,6 +218,28 @@ final class MermaidParserTests: XCTestCase {
         XCTAssertNil(MermaidParser.parse("mindmap\n"))
     }
 
+    /// #125: a header that only begins with a type's name still parses as that
+    /// type — the dispatch is a prefix match, so the diagram isn't lost — and
+    /// `diagnose` names the guess (see `ParseDiagnosticsTests`).
+    func testHeaderThatOnlyBeginsWithAKnownTypeNameParsesAsThatType() {
+        guard case .mindmap(let mindmap)? = MermaidParser.parse("""
+        mindmapx
+          root((Client))
+            API
+            DB
+        """) else { return XCTFail("expected mindmap") }
+        XCTAssertEqual(mindmap.root.label, "Client")
+        XCTAssertEqual(mindmap.root.children.map(\.label), ["API", "DB"])
+
+        guard case .pie(let pie)? = MermaidParser.parse("""
+        pieChart
+          "API" : 60
+          "DB" : 40
+        """) else { return XCTFail("expected pie") }
+        XCTAssertEqual(pie.slices.map(\.label), ["API", "DB"])
+        XCTAssertEqual(pie.slices.map(\.value), [60, 40])
+    }
+
     func testJourneyParsing() {
         let diagram = MermaidParser.parse("""
         journey
