@@ -239,7 +239,8 @@ final class ParseDiagnosticsTests: XCTestCase {
     }
 
     /// Styling is ignored on purpose (the theme draws every node alike), so
-    /// it isn't noted.
+    /// it isn't noted: a host that treats a `.note` as "show the source
+    /// instead" must not fall back on a diagram that drew whole.
     func testIgnoredStylingIsNotNoted() {
         XCTAssertEqual(MermaidParser.diagnose("""
             flowchart LR
@@ -250,6 +251,82 @@ final class ParseDiagnosticsTests: XCTestCase {
               linkStyle 0 stroke:red
               click A "https://example.com"
             """), [])
+    }
+
+    // MARK: Ignored styling (#126)
+
+    /// #126: a host that wants to say "styling not shown" opts in, and gets a
+    /// `.info` at each styling line the renderer dropped — separate from the
+    /// `.note`s, so it can filter by severity and never confuse dropped colour
+    /// with dropped content.
+    func testIgnoredStylingIsReportedWhenAskedFor() {
+        let source = """
+        flowchart LR
+          Client --> API --> DB
+          classDef external fill:#fdd,stroke:#c00,stroke-dasharray: 5 5
+          class Client external
+          style DB fill:#dfd,stroke:#090
+          linkStyle 0 stroke:#c00
+        """
+        XCTAssertEqual(MermaidParser.diagnose(source), [])
+        let infos = MermaidParser.diagnose(source, includeIgnoredStyling: true)
+        XCTAssertEqual(infos.map(\.severity), [.info, .info, .info, .info])
+        XCTAssertEqual(infos.map(\.line), [3, 4, 5, 6])
+        XCTAssertEqual(infos.map(\.message), [
+            "'classDef' styling is ignored; the theme draws the diagram in its own colours",
+            "'class' styling is ignored; the theme draws the diagram in its own colours",
+            "'style' styling is ignored; the theme draws the diagram in its own colours",
+            "'linkStyle' styling is ignored; the theme draws the diagram in its own colours",
+        ])
+
+        // Nothing to ignore, nothing to say.
+        XCTAssertEqual(MermaidParser.diagnose("flowchart LR\n  A --> B", includeIgnoredStyling: true), [])
+        // `click` is behaviour, not styling: it isn't one of these lines.
+        XCTAssertEqual(MermaidParser.diagnose("flowchart LR\n  A --> B\n  click A cb", includeIgnoredStyling: true), [])
+    }
+
+    /// #126: a `;`-joined styling statement is reported at its line, as the
+    /// flowchart parser reads it, and the opt-in list stays in source order
+    /// beside the notes a host may already be showing.
+    func testIgnoredStylingIsReportedPerStatementInSourceOrder() {
+        let joined = "flowchart LR\n  A --> B; classDef hot fill:#f96\n  class A hot"
+        XCTAssertEqual(MermaidParser.diagnose(joined, includeIgnoredStyling: true).map(\.line), [2, 3])
+
+        let mixed = "flowchart LR\n  classDef hot fill:#f96\n  A --> B\n  ???\n  class B hot"
+        let all = MermaidParser.diagnose(mixed, includeIgnoredStyling: true)
+        XCTAssertEqual(all.map(\.severity), [.info, .note, .info])
+        XCTAssertEqual(all.map(\.line), [2, 4, 5])
+        // The default reading is unchanged: only the note.
+        XCTAssertEqual(MermaidParser.diagnose(mixed).map(\.severity), [.note])
+        XCTAssertEqual(MermaidParser.diagnose(mixed).map(\.line), [4])
+    }
+
+    /// #126: the other types that read `classDef`-like lines skip them as
+    /// styling too, so the opt-in signal covers them as well.
+    func testIgnoredStylingIsReportedForBlockTreemapAndVenn() {
+        let block = "block-beta\n  columns 2\n  a[\"A\"] b[\"B\"]\n  classDef hot fill:#f96\n  class a hot\n  style b fill:#fff"
+        XCTAssertNotNil(MermaidParser.parse(block))
+        XCTAssertEqual(MermaidParser.diagnose(block), [])
+        XCTAssertEqual(MermaidParser.diagnose(block, includeIgnoredStyling: true).map(\.line), [4, 5, 6])
+
+        let treemap = "treemap-beta\n  \"Root\"\n    \"Leaf\": 1\n  classDef hot fill:#f00\n  class Leaf hot"
+        XCTAssertNotNil(MermaidParser.parse(treemap))
+        XCTAssertEqual(MermaidParser.diagnose(treemap), [])
+        XCTAssertEqual(MermaidParser.diagnose(treemap, includeIgnoredStyling: true).map(\.line), [4, 5])
+
+        let venn = "venn-beta\n  set A\n  set B\n  style A fill:#f00"
+        XCTAssertNotNil(MermaidParser.parse(venn))
+        XCTAssertEqual(MermaidParser.diagnose(venn), [])
+        XCTAssertEqual(MermaidParser.diagnose(venn, includeIgnoredStyling: true).map(\.line), [4])
+    }
+
+    /// #126: a source `parse` rejects has no styling list — the error is the
+    /// whole answer, however the caller asks.
+    func testIgnoredStylingSignalNeedsAParsingSource() {
+        let broken = "flowchar TD\n  classDef hot fill:#f96"
+        XCTAssertEqual(MermaidParser.diagnose(broken, includeIgnoredStyling: true),
+                       MermaidParser.diagnose(broken))
+        XCTAssertEqual(MermaidParser.diagnose(broken, includeIgnoredStyling: true).map(\.severity), [.error])
     }
 
     /// Lines keep their numbers in the source past front matter, `acc…`

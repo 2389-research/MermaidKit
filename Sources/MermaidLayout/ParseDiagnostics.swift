@@ -8,9 +8,20 @@ public struct ParseDiagnostic: Hashable, Sendable {
         case error
         /// The source parses, but something the author wrote was set aside: a
         /// flowchart statement the parser couldn't read (left out of the
-        /// diagram), a stray `end`, an unknown direction. Styling ignored on
-        /// purpose (`classDef`, `style`, `click`…) isn't reported.
+        /// diagram), a stray `end`, an unknown direction, a header that only
+        /// begins with a type's name. Styling ignored on purpose (`classDef`,
+        /// `style`, `click`…) isn't a note — a diagram drawn whole must not
+        /// make a host fall back to the source — so it is reported as `.info`,
+        /// and only when the host asks (`diagnose(_:includeIgnoredStyling:)`).
         case note
+        /// Something the author wrote was dropped on purpose and nothing
+        /// structural was lost: styling the renderer doesn't draw (`classDef`,
+        /// `class`, `style`, `linkStyle`), whose meaning — a red box marking a
+        /// trust boundary, a green path for "done" — a host may want to hint
+        /// at. Only `diagnose(_:includeIgnoredStyling: true)` reports these, so
+        /// a host that treats a `.note` as "show the source instead" never
+        /// sees one unless it asks for them.
+        case info
     }
 
     public let severity: Severity
@@ -92,8 +103,9 @@ extension MermaidParser {
 
     /// Explains a source that `parse` rejects, or, for a source it accepts,
     /// notes what it left out, what it has nothing to draw for, and a header
-    /// that only began with a type's name (`.note`s). Deliberately cheap — safe to call on every parse to build an
-    /// error UI, a log line, or a host's "show the source instead" check:
+    /// that only began with a type's name (`.note`s). Deliberately cheap — safe
+    /// to call on every parse to build an error UI, a log line, or a host's
+    /// "show the source instead" check:
     ///
     /// ```swift
     /// guard let diagram = MermaidParser.parse(source) else {
@@ -101,7 +113,13 @@ extension MermaidParser {
     ///     // "line 1: unknown diagram type 'flowchar' — did you mean 'flowchart'?"
     /// }
     /// ```
-    public static func diagnose(_ source: String) -> [ParseDiagnostic] {
+    ///
+    /// Styling the renderer ignores on purpose is a separate, opt-in signal:
+    /// pass `includeIgnoredStyling: true` to also get a `.info` at each
+    /// `classDef`/`class`/`style`/`linkStyle` line the diagram didn't draw, so a
+    /// host can say "styling not shown" without treating the diagram as one to
+    /// fall back from.
+    public static func diagnose(_ source: String, includeIgnoredStyling: Bool = false) -> [ParseDiagnostic] {
         // Whole-source guards, in the same order parse() applies them.
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return [.init(severity: .error, line: nil, message: "source is empty")]
@@ -121,7 +139,12 @@ extension MermaidParser {
         let headerLine = headerIndex + 1
         let headerWord = String(header.split(separator: " ").first ?? "")
 
-        if parse(source) != nil { return notesForParsedSource(source) }
+        if let diagram = parse(source) {
+            let notes = notesForParsedSource(source)
+            guard includeIgnoredStyling else { return notes }
+            // Source order, so a host showing the lines reads them in order.
+            return (notes + ignoredStylingNotes(diagram, source: source)).sorted { ($0.line ?? 0) < ($1.line ?? 0) }
+        }
 
         // The header was recognized but the parse still failed: either the
         // flowchart edge cap, or a body the type parser couldn't use.
@@ -202,6 +225,42 @@ extension MermaidParser {
         strippingMetadata(from: source).lines
             .map { (text: $0.text.trimmingCharacters(in: .whitespaces), line: $0.line) }
             .filter { !$0.text.isEmpty && !$0.text.hasPrefix("%%") }
+    }
+
+    /// A `.info` at each line whose styling the renderer drops on purpose, in
+    /// source order — the opt-in half of `diagnose`. Only the keywords the
+    /// type's parser actually skips as styling: the theme draws every node the
+    /// same, so a host that wants to say "the colours aren't shown" has no
+    /// other way to tell that the source asked for them.
+    private static func ignoredStylingNotes(_ diagram: MermaidDiagram, source: String) -> [ParseDiagnostic] {
+        let keywords: [String]
+        switch diagram {
+        case .flowchart: keywords = ["classDef", "class", "style", "linkStyle"]
+        case .block: keywords = ["classDef", "class", "style"]
+        case .treemap: keywords = ["classDef", "class"]
+        case .venn: keywords = ["style"]
+        default: return []
+        }
+
+        let lines = contentLines(source)
+        // A flowchart's `;`-joined statements are styling one at a time
+        // (`A --> B; classDef hot fill:#f96`), so it reads them as the parser
+        // does; the other types are one statement per line.
+        let statements: [(text: String, line: Int)]
+        if case .flowchart = diagram {
+            statements = joinedFlowchartLines(lines.map(\.text)).flatMap { statement in
+                flowchartStatements(statement.text).map { (text: $0, line: lines[statement.line].line) }
+            }
+        } else {
+            statements = lines
+        }
+
+        return statements.compactMap { statement in
+            guard let keyword = keywords.first(where: { startsWithKeyword(statement.text, $0) }) else { return nil }
+            return ParseDiagnostic(
+                severity: .info, line: statement.line,
+                message: "'\(keyword)' styling is ignored; the theme draws the diagram in its own colours")
+        }
     }
 
     /// The prefix `parse` actually matches for a canonical header ("pie"

@@ -809,7 +809,9 @@ public enum MermaidParser {
     /// Parses a flowchart's header and body statements. `setAside` hears about
     /// each statement it couldn't use — by body index, or -1 for the header —
     /// and why; styling it ignores on purpose (`classDef`, `style`, `click`…)
-    /// isn't reported.
+    /// isn't reported here, because losing it costs the diagram nothing:
+    /// `diagnose(_:includeIgnoredStyling: true)` lists it as a `.info` for a
+    /// host that wants to say the styling isn't drawn.
     static func parseFlowchart(header: String, body: [String],
                                setAside report: (_ index: Int, _ reason: String) -> Void = { _, _ in }) -> Flowchart? {
         // Statements left out of the chart; a note that loses nothing (a
