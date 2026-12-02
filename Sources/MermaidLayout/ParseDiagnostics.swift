@@ -77,7 +77,8 @@ extension MermaidParser {
         if knownHeaders.contains(where: { header.hasPrefix(commonPrefixKey($0)) }) {
             if header.hasPrefix("graph") || header.hasPrefix("flowchart") {
                 // Distinguish the edge cap from an empty/broken body.
-                let statements = rawLines.filter { !$0.isEmpty && !$0.hasPrefix("%%") }.flatMap(flowchartStatements)
+                let statements = joinedFlowchartLines(rawLines.filter { !$0.isEmpty && !$0.hasPrefix("%%") })
+                    .flatMap { flowchartStatements($0.text) }
                 if let first = statements.first,
                    let chart = parseFlowchart(header: first, body: Array(statements.dropFirst())),
                    chart.edges.count > maxEdges {
@@ -106,8 +107,8 @@ extension MermaidParser {
             .filter { !$0.text.isEmpty && !$0.text.hasPrefix("%%") }
         guard let header = body.first?.text, header.hasPrefix("graph") || header.hasPrefix("flowchart") else { return [] }
 
-        let statements = body.flatMap { line in
-            flowchartStatements(line.text).map { (text: $0, line: Optional(line.line)) }
+        let statements = joinedFlowchartLines(body.map(\.text)).flatMap { statement in
+            flowchartStatements(statement.text).map { (text: $0, line: Optional(body[statement.line].line)) }
         }
         guard let first = statements.first else { return [] }
 
