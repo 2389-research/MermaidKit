@@ -8,8 +8,9 @@ feels thin, use fewer claims — the diagrams do the impressing.
 ## What MermaidKit is
 
 MermaidKit renders [Mermaid](https://mermaid.js.org) diagrams natively —
-pure Swift and CoreGraphics on Apple, with Android, Windows/.NET,
-WebAssembly, and Flutter renderers over the same platform-free layout core.
+pure Swift and CoreGraphics on Apple (macOS, iOS, Mac Catalyst, visionOS),
+with Linux (Silica/Cairo), Android, Windows/.NET, WebAssembly, and Flutter
+renderers over the same platform-free layout core.
 No JavaScript, no WebView, zero dependencies. All **30 mermaid diagram
 types**, a one-line SwiftUI view, image / attributed-string / vector-PDF /
 SVG output, VoiceOver descriptions for every diagram, themed with a single
