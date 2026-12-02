@@ -1157,4 +1157,18 @@ final class DiagramLayoutTests: XCTestCase {
         XCTAssertEqual(treemap.root.children[1].children.map(\.label), ["Leaf:::Two"])
         XCTAssertEqual(treemap.root.children[2].value, 3, "a real :::class binding after a quoted label still strips")
     }
+
+    func testTreemapUnterminatedQuoteDegradesToAnHonestReject() {
+        // Malformed input (a leading quote that never closes): the whole
+        // parse is refused with the generic "no usable content" error —
+        // honest (nothing drawn, the error says why), pinned so it stays
+        // that way rather than silently degrading to a wrong-value leaf.
+        let src = """
+        treemap-beta
+            "Root"
+                "A:::B: 5
+        """
+        XCTAssertNil(MermaidParser.parse(src))
+        XCTAssertEqual(MermaidParser.diagnose(src).first?.severity, .error)
+    }
 }

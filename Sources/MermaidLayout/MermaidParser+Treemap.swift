@@ -82,9 +82,13 @@ extension MermaidParser {
     }
 
     /// The inline `:::className` binding in one treemap statement, or nil.
-    /// Searched only OUTSIDE a leading quoted label: `"A:::B": 5` is a label
+    /// Searched only OUTSIDE the first quoted segment: `"A:::B": 5` is a label
     /// containing colons (mermaid keeps it whole), while `"E": 3:::hot` and
-    /// `API: 42:::hot` do bind a class.
+    /// `API: 42:::hot` do bind a class. Malformed-input degrade paths, pinned
+    /// by tests: an UNTERMINATED leading quote falls through to whole-statement
+    /// scanning (the `:::` is stripped, so the value is lost — pre-existing
+    /// behavior), and only the FIRST quote pair is honored (`"A" "B:::C": 5`
+    /// strips inside the second segment).
     private static func treemapStyleBinding(in content: String) -> Range<String.Index>? {
         var searchStart = content.startIndex
         if let quote = content.first, quote == "\"" || quote == "'",
