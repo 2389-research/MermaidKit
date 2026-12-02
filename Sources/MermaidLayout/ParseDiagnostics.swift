@@ -77,7 +77,8 @@ extension MermaidParser {
         if knownHeaders.contains(where: { header.hasPrefix(commonPrefixKey($0)) }) {
             if header.hasPrefix("graph") || header.hasPrefix("flowchart") {
                 // Distinguish the edge cap from an empty/broken body.
-                let statements = rawLines.filter { !$0.isEmpty && !$0.hasPrefix("%%") }.flatMap(flowchartStatements)
+                let statements = joinedFlowchartLines(rawLines.filter { !$0.isEmpty && !$0.hasPrefix("%%") })
+                    .flatMap { flowchartStatements($0.text) }
                 if let first = statements.first,
                    let chart = parseFlowchart(header: first, body: Array(statements.dropFirst())),
                    chart.edges.count > maxEdges {
@@ -98,28 +99,47 @@ extension MermaidParser {
                       message: "unknown diagram type '\(headerWord)'")]
     }
 
-    /// A `.note` for each statement a flowchart that parses set aside, at its
-    /// line in `source`; `[]` for every other type.
+    /// A `.note` for each statement a flowchart that parses set aside, and for
+    /// each statement an unquoted `[` or `(` folded the lines after it into, at
+    /// the line the statement starts on; `[]` for every other type.
     private static func setAsideNotes(_ source: String) -> [ParseDiagnostic] {
         let body = strippingMetadata(from: source).lines
             .map { (text: $0.text.trimmingCharacters(in: .whitespaces), line: $0.line) }
             .filter { !$0.text.isEmpty && !$0.text.hasPrefix("%%") }
         guard let header = body.first?.text, header.hasPrefix("graph") || header.hasPrefix("flowchart") else { return [] }
 
-        let statements = body.flatMap { line in
-            flowchartStatements(line.text).map { (text: $0, line: Optional(line.line)) }
-        }
+        // Each statement, with the line it starts on and whether an unquoted
+        // opener folded the lines after it into its label.
+        let statements: [(text: String, line: Int, foldedUnquoted: Bool)] =
+            joinedFlowchartLines(body.map(\.text)).flatMap { statement in
+                flowchartStatements(statement.text).enumerated().map { offset, text in
+                    (text: text, line: body[statement.line].line,
+                     foldedUnquoted: offset == 0 && statement.foldedUnquoted)
+                }
+            }
         guard let first = statements.first else { return [] }
 
-        var notes: [ParseDiagnostic] = []
+        // Each note with the statement it's about, so they come back in source
+        // order.
+        var notes: [(order: Int, note: ParseDiagnostic)] = []
+        // An unquoted `[` or `(` left open reads the next line as its label, as
+        // mermaid does (`A[one` then `continues]` is one node). An author who
+        // meant two statements can't tell from the diagram — one node whose
+        // label swallowed the next line, `one` newline `B[two` — so the line is
+        // named and they can look.
+        for (index, statement) in statements.enumerated() where statement.foldedUnquoted {
+            notes.append((index, .init(
+                severity: .note, line: statement.line,
+                message: "an unquoted '[' or '(' was left open, so the next line was read as text; check nothing was swallowed")))
+        }
         let chart = parseFlowchart(header: first.text, body: statements.dropFirst().map(\.text)) { index, reason in
-            notes.append(.init(severity: .note, line: statements[index + 1].line, message: reason))
+            notes.append((index, .init(severity: .note, line: statements[index + 1].line, message: reason)))
         }
         if let chart, chart.nodes.isEmpty, chart.subgraphs.isEmpty {
-            notes.append(.init(severity: .note, line: first.line,
-                               message: "the flowchart has no nodes, so there's nothing to draw; it renders empty"))
+            notes.append((Int.max, .init(severity: .note, line: first.line,
+                                         message: "the flowchart has no nodes, so there's nothing to draw; it renders empty")))
         }
-        return notes
+        return notes.sorted { $0.order < $1.order }.map(\.note)
     }
 
     /// The prefix `parse` actually matches for a canonical header ("pie"

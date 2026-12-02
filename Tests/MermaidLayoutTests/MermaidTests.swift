@@ -39,6 +39,78 @@ final class MermaidParserTests: XCTestCase {
         XCTAssertEqual(chart.direction, .leftRight)
     }
 
+    /// #123: a `"…"` edge label's quotes delimit it — mermaid draws the text
+    /// without them, as it does a node's. Every link form the issue lists.
+    func testFlowchartQuotedEdgeLabelsLoseTheirQuotes() {
+        guard case .flowchart(let chart)? = MermaidParser.parse("""
+        flowchart LR
+          Client -- "sends request" --> API
+          API <-- "reads and writes" --> DB
+          API -->|"enqueue job"| Queue
+          Queue -. "retry" .-> API
+          API == "bulk load" ==> Cache
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(chart.edges.map { "\($0.from)->\($0.to)" },
+                       ["Client->API", "API->DB", "API->Queue", "Queue->API", "API->Cache"])
+        XCTAssertEqual(chart.edges.map(\.label),
+                       ["sends request", "reads and writes", "enqueue job", "retry", "bulk load"])
+    }
+
+    /// #124: a quoted label may span lines, so the line break is a label line
+    /// break and the statement it sits in (with its edge) survives whole.
+    func testFlowchartQuotedNodeLabelSpansLines() {
+        guard case .flowchart(let chart)? = MermaidParser.parse("""
+        flowchart TD
+          A["API Gateway
+          rate limits, auth"] --> B[Worker]
+          B --> C["DB"]
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(chart.nodes.map(\.label), ["API Gateway\nrate limits, auth", "Worker", "DB"])
+        XCTAssertEqual(chart.edges.map { "\($0.from)->\($0.to)" }, ["A->B", "B->C"])
+    }
+
+    /// #124: inline edge text needs no padding — `--text-->` and `-- text-->`
+    /// are the labelled link `-- text -->` is.
+    func testFlowchartInlineEdgeTextNeedsNoSpaces() {
+        guard case .flowchart(let chart)? = MermaidParser.parse("""
+        flowchart LR
+          Client --request--> API
+          API -- query--> DB
+          API -- enqueue --> Queue
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(chart.edges.map { "\($0.from)->\($0.to)" },
+                       ["Client->API", "API->DB", "API->Queue"])
+        XCTAssertEqual(chart.edges.map(\.label), ["request", "query", "enqueue"])
+    }
+
+    /// #124: a subgraph title that spans lines is read whole instead of drawn
+    /// as the source's first half (`Backend["Backend`).
+    func testFlowchartSubgraphTitleSpansLines() {
+        guard case .flowchart(let chart)? = MermaidParser.parse("""
+        flowchart LR
+          subgraph Backend["Backend
+          internal only"]
+            API --> DB
+          end
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(chart.subgraphs.map(\.label), ["Backend\ninternal only"])
+        XCTAssertEqual(chart.subgraphs.first?.nodeIDs, ["API", "DB"])
+    }
+
+    /// #124: an edge label that spans lines is one label — nothing is set
+    /// aside, so the chart parses instead of failing on an empty body.
+    func testFlowchartQuotedEdgeLabelSpansLines() {
+        let source = """
+        flowchart LR
+          Client -- "sends
+          request" --> API
+        """
+        guard case .flowchart(let chart)? = MermaidParser.parse(source) else { return XCTFail("parse failed") }
+        XCTAssertEqual(chart.edges.map { "\($0.from)->\($0.to)" }, ["Client->API"])
+        XCTAssertEqual(chart.edges.first?.label, "sends\nrequest")
+        XCTAssertEqual(MermaidParser.diagnose(source).filter { $0.severity == .note }.count, 0)
+    }
+
     func testSequenceDiagram() {
         let diagram = MermaidParser.parse("""
         sequenceDiagram
