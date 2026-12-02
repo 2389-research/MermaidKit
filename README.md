@@ -9,7 +9,7 @@ JavaScript, no WebView. Parse, lay out, and render **30 Mermaid diagram
 types**, drawn with CoreGraphics/CoreText on Apple platforms and with Silica
 (Cairo/FontConfig) on Linux.
 
-**MermaidKit renders natively on six platforms** — macOS/iOS, Linux, **Android**
+**MermaidKit renders natively on seven platforms** — macOS/iOS, Mac Catalyst, Linux, **Android**
 (Kotlin `Canvas`), **Windows/.NET** (SkiaSharp), **WebAssembly**, and **Flutter**
 (Dart `CustomPainter`) — from one Swift layout core, plus **any bare surface** (a
 Raspberry Pi framebuffer, an SDL2/GPU window) via the platform-free raw raster. A
@@ -32,7 +32,7 @@ Add the package with SwiftPM, then depend on the `MermaidRender` product (or
 `MermaidLayout` alone for headless parsing and layout):
 
 ```swift
-.package(url: "https://github.com/2389-research/MermaidKit.git", from: "2.10.2")
+.package(url: "https://github.com/2389-research/MermaidKit.git", from: "2.11.0")
 ```
 
 ```swift
@@ -93,7 +93,7 @@ see [SVG export](#svg-export-and-the-renderscene-ir)).
 Every type, rendered by MermaidKit itself, one image per diagram (light and
 dark): **[docs/GALLERY.md](docs/GALLERY.md)**.
 
-## Native on six platforms (and any bare surface)
+## Native on seven platforms (and any bare surface)
 
 One Swift layout core; a thin native renderer per platform. The parse → layout →
 `RenderScene` pipeline is platform-free, so it cross-compiles to every target and
@@ -407,7 +407,7 @@ CLI:
   The Linux raster backend is behind the `LinuxRaster` **package trait** (default
   OFF): a `from:`-pinned consumer resolves a Silica-free graph on every platform
   — no unstable branch dependency, and Apple hosts never fetch the Cairo/PureSwift
-  stack. Linux users opt in with `.package(url: …, from: "2.10.2", traits:
+  stack. Linux users opt in with `.package(url: …, from: "2.11.0", traits:
   ["LinuxRaster"])` (or `swift build --traits LinuxRaster`). Building requires
   Xcode 26 / Swift 6.2 (package traits, and Silica's graph when enabled, set that
   toolchain floor). The styling inputs are `DiagramTheme` (six colors, a
