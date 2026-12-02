@@ -1,5 +1,40 @@
 # Changelog
 
+## 2.11.1 — The parser tells you what it set aside
+
+Two diagnostics upgrades and a Linux-backend port; no rendering behavior
+changes on Apple, and the conformance signature is unchanged.
+
+### Added
+
+- **Unknown-header notes for all 30 types (#125).** A header that only
+  *begins* with a type's name (`mindmapx`, `pieChart`) still parses as that
+  type, and `MermaidParser.diagnose` now returns a `.note` at its line saying
+  which — the same shaped note flowcharts already got. Legitimate suffixed
+  spellings (`pie showData`, `pie title …`, `stateDiagram-v2`, the five `C4*`,
+  the `-beta` types) never trigger it.
+- **Opt-in signal for styling the renderer ignores (#126).**
+  `MermaidParser.diagnose(_:includeIgnoredStyling:)` (default `false` — the
+  default output is unchanged) reports `classDef`/`class`/`style`/`linkStyle`
+  lines, block/treemap/venn variants, and inline `:::class` bindings as a new
+  `.info` severity, in source order. Notes still mean "show the source
+  instead"; `.info` is a separate, filterable channel.
+
+### Changed
+
+- **The Linux/Silica render backend now builds against Silica's
+  `GraphicsContext` API (#130).** The `Package.resolved` pins moved forward
+  (silica `a22a867`, cairo `216c1d9`) and 13 transitive pins left the graph —
+  the PureSwift/Android tree is gone from the LinuxRaster resolve. The
+  Cairo backend is now registered before the first text measurement, fixing
+  a first-render mis-measurement that hit every one-render-per-process
+  invocation (new `FirstRenderDeterminismTests` gates it in CI).
+
+### Tests
+
+- macOS package tests: 606 (0 failures, 4 env-gated skips); Linux: 559
+  (2 skipped). 525 layout, 66 render, 16 MermaidKitC.
+
 ## 2.11.0 — Diagrams that refuse nothing
 
 Three fixes where MermaidKit used to hand back nothing, or something you never
