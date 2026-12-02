@@ -197,10 +197,15 @@ mermaid.js, and the failure mode is deliberate:
 
 - **Unknown diagram dialects** → `MermaidParser.parse` returns `nil`; hosts
   show the fenced source (that's what `MermaidView` does), and
-  `MermaidParser.diagnose` explains why — with a did-you-mean for typos.
+  `MermaidParser.diagnose` explains why — with a did-you-mean for typos. A
+  header that only *begins* with a type's name (`mindmapx`, `pieChart`) is a
+  near miss: it still draws as that type, and `diagnose` returns a `.note` at
+  its line saying which — for all 30 types, not just flowcharts.
 - **Flowchart statements it can't read** → left out of the diagram, and
   `MermaidParser.diagnose` returns a `.note` for each, at its line, so a host
-  can show the source instead of a diagram with parts missing.
+  can show the source instead of a diagram with parts missing. (A flowchart's
+  statements are its own unit; the near-miss header note above is the one the
+  other 29 types get.)
 - **Styling/interaction directives** (`%%{init:}%%`, `classDef`/`class`,
   `style`, `linkStyle`, `click`) → **ignored, not fatal**: the diagram still
   parses and renders with MermaidKit's own theme. Ditto comments (`%%`).
@@ -499,8 +504,10 @@ the WebAssembly build
 - `MermaidParser.parse(_:)`, `MermaidDiagram.typeName`, and the per-type
   layout engines are public for hosts that want geometry without pixels.
 - `MermaidParser.diagnose(_:)` — why a source failed to parse, with line
-  numbers and did-you-mean suggestions for typo'd headers; for a flowchart
-  that parses, a `.note` for each statement it left out.
+  numbers and did-you-mean suggestions for typo'd headers; for a source that
+  parses, a `.note` at the line of a header that only begins with a type's
+  name (any of the 30 types) and, in a flowchart, for each statement it left
+  out.
 
 ## Documentation
 

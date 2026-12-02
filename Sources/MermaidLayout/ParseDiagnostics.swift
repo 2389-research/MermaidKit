@@ -116,9 +116,9 @@ extension MermaidParser {
     ///
     /// Styling the renderer ignores on purpose is a separate, opt-in signal:
     /// pass `includeIgnoredStyling: true` to also get a `.info` at each
-    /// `classDef`/`class`/`style`/`linkStyle` line the diagram didn't draw, so a
-    /// host can say "styling not shown" without treating the diagram as one to
-    /// fall back from.
+    /// `classDef`/`class`/`style`/`linkStyle` line the diagram didn't draw, and
+    /// at each inline `:::class` binding, so a host can say "styling not
+    /// shown" without treating the diagram as one to fall back from.
     public static func diagnose(_ source: String, includeIgnoredStyling: Bool = false) -> [ParseDiagnostic] {
         // Whole-source guards, in the same order parse() applies them.
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -228,17 +228,33 @@ extension MermaidParser {
     }
 
     /// A `.info` at each line whose styling the renderer drops on purpose, in
-    /// source order — the opt-in half of `diagnose`. Only the keywords the
+    /// source order — the opt-in half of `diagnose`. Only the statements the
     /// type's parser actually skips as styling: the theme draws every node the
     /// same, so a host that wants to say "the colours aren't shown" has no
     /// other way to tell that the source asked for them.
     private static func ignoredStylingNotes(_ diagram: MermaidDiagram, source: String) -> [ParseDiagnostic] {
-        let keywords: [String]
+        // A styling keyword, and whether the type's parser requires it to end
+        // where it does (`style A …`) or skips any statement only BEGINNING
+        // with it — block's and venn's tests are bare prefixes, so `styleset
+        // fill:red` is dropped there too, and the scan says so.
+        let keywords: [(text: String, wholeWord: Bool)]
+        // Flowchart and treemap strip an inline `:::className` binding out of
+        // wherever it lands in a statement (`A --> B:::hot`), so it is never a
+        // statement-initial keyword and gets its own test.
+        let inlineClass: Bool
         switch diagram {
-        case .flowchart: keywords = ["classDef", "class", "style", "linkStyle"]
-        case .block: keywords = ["classDef", "class", "style"]
-        case .treemap: keywords = ["classDef", "class"]
-        case .venn: keywords = ["style"]
+        case .flowchart:
+            keywords = [("classDef", true), ("class", true), ("style", true), ("linkStyle", true)]
+            inlineClass = true
+        case .block:
+            keywords = [("classDef", false), ("class", true), ("style", false)]
+            inlineClass = false
+        case .treemap:
+            keywords = [("classDef", true), ("class", true)]
+            inlineClass = true
+        case .venn:
+            keywords = [("style", false), ("classDef", true), ("class", true)]
+            inlineClass = false
         default: return []
         }
 
@@ -256,10 +272,17 @@ extension MermaidParser {
         }
 
         return statements.compactMap { statement in
-            guard let keyword = keywords.first(where: { startsWithKeyword(statement.text, $0) }) else { return nil }
+            if let keyword = keywords.first(where: {
+                $0.wholeWord ? startsWithKeyword(statement.text, $0.text) : statement.text.hasPrefix($0.text)
+            }) {
+                return ParseDiagnostic(
+                    severity: .info, line: statement.line,
+                    message: "'\(keyword.text)' styling is ignored; the theme draws the diagram in its own colours")
+            }
+            guard inlineClass, statement.text.contains(":::") else { return nil }
             return ParseDiagnostic(
                 severity: .info, line: statement.line,
-                message: "'\(keyword)' styling is ignored; the theme draws the diagram in its own colours")
+                message: "an inline ':::class' binding is ignored; the theme draws the diagram in its own colours")
         }
     }
 

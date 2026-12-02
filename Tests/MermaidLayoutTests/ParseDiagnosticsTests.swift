@@ -302,22 +302,43 @@ final class ParseDiagnosticsTests: XCTestCase {
     }
 
     /// #126: the other types that read `classDef`-like lines skip them as
-    /// styling too, so the opt-in signal covers them as well.
+    /// styling too, so the opt-in signal covers them as well — including the
+    /// prefix-only tests block and venn use (`styleset …` is dropped there).
     func testIgnoredStylingIsReportedForBlockTreemapAndVenn() {
-        let block = "block-beta\n  columns 2\n  a[\"A\"] b[\"B\"]\n  classDef hot fill:#f96\n  class a hot\n  style b fill:#fff"
+        let block = "block-beta\n  columns 2\n  a[\"A\"] b[\"B\"]\n  classDef hot fill:#f96\n  class a hot\n  style b fill:#fff\n  styleset fill:red"
         XCTAssertNotNil(MermaidParser.parse(block))
         XCTAssertEqual(MermaidParser.diagnose(block), [])
-        XCTAssertEqual(MermaidParser.diagnose(block, includeIgnoredStyling: true).map(\.line), [4, 5, 6])
+        XCTAssertEqual(MermaidParser.diagnose(block, includeIgnoredStyling: true).map(\.line), [4, 5, 6, 7])
 
         let treemap = "treemap-beta\n  \"Root\"\n    \"Leaf\": 1\n  classDef hot fill:#f00\n  class Leaf hot"
         XCTAssertNotNil(MermaidParser.parse(treemap))
         XCTAssertEqual(MermaidParser.diagnose(treemap), [])
         XCTAssertEqual(MermaidParser.diagnose(treemap, includeIgnoredStyling: true).map(\.line), [4, 5])
 
-        let venn = "venn-beta\n  set A\n  set B\n  style A fill:#f00"
+        // Venn drops `classDef`/`class` lines as it does `style`, and its
+        // `style` test is a bare prefix.
+        let venn = "venn-beta\n  set A\n  set B\n  style A fill:#f00\n  styleset fill:#f00\n  classDef hot fill:#f00\n  class A hot"
         XCTAssertNotNil(MermaidParser.parse(venn))
         XCTAssertEqual(MermaidParser.diagnose(venn), [])
-        XCTAssertEqual(MermaidParser.diagnose(venn, includeIgnoredStyling: true).map(\.line), [4])
+        XCTAssertEqual(MermaidParser.diagnose(venn, includeIgnoredStyling: true).map(\.line), [4, 5, 6, 7])
+    }
+
+    /// #126: an inline `:::class` binding styles a node without opening a
+    /// statement of its own (`A --> B:::hot`), so it is reported where it is
+    /// written, at the line the statement starts on.
+    func testInlineClassBindingsAreReportedAsIgnoredStyling() {
+        let flowchart = "flowchart LR\n  Client --> API:::hot\n  API --> DB"
+        XCTAssertNotNil(MermaidParser.parse(flowchart))
+        XCTAssertEqual(MermaidParser.diagnose(flowchart), [])
+        let infos = MermaidParser.diagnose(flowchart, includeIgnoredStyling: true)
+        XCTAssertEqual(infos.map(\.severity), [.info])
+        XCTAssertEqual(infos.map(\.line), [2])
+        XCTAssertEqual(infos.first?.message,
+                       "an inline ':::class' binding is ignored; the theme draws the diagram in its own colours")
+
+        let treemap = "treemap-beta\n  \"Root\"\n    \"Leaf\": 1:::urgent"
+        XCTAssertNotNil(MermaidParser.parse(treemap))
+        XCTAssertEqual(MermaidParser.diagnose(treemap, includeIgnoredStyling: true).map(\.line), [3])
     }
 
     /// #126: a source `parse` rejects has no styling list — the error is the
