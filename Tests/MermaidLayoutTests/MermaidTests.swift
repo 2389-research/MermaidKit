@@ -1117,4 +1117,44 @@ final class DiagramLayoutTests: XCTestCase {
         let mergeEdges = layout.edges.filter { abs($0.to.x - layout.commits[2].center.x) < 0.5 }
         XCTAssertEqual(mergeEdges.count, 2)
     }
+
+    /// #138: an unquoted leaf's value is the LAST `: <number>` and everything
+    /// before it is the label, so `API: v2: 42` keeps "API: v2" — never cut at
+    /// the first colon. mermaid.js's treemap grammar takes only quoted labels
+    /// and rejects these outright, so drawing them is the degrade-don't-break
+    /// path; this locks the rule that a first-colon split would silently undo.
+    func testTreemapUnquotedLeafKeepsEverythingBeforeTheLastValue() {
+        guard case .treemap(let treemap)? = MermaidParser.parse("""
+        treemap-beta
+            "Root"
+                API: 42
+                API: v2: 42
+                Reporting: 2024: 42
+                Notes: 2 items: 3
+                Styled: v2: 42:::hot
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(treemap.root.children.map(\.label),
+                       ["API", "API: v2", "Reporting: 2024", "Notes: 2 items", "Styled: v2"])
+        XCTAssertEqual(treemap.root.children.map(\.value), [42, 42, 42, 3, 42])
+        XCTAssertEqual(treemap.root.value, 171)
+    }
+
+    /// A `:::` INSIDE a quoted label is label text, not a class binding:
+    /// `"A:::B": 5` is a leaf named "A:::B" worth 5 (mermaid, which only takes
+    /// quoted labels here, keeps it whole). Stripping at the first `:::` cut
+    /// both the text and the leaf's value off.
+    func testTreemapQuotedLabelKeepsItsOwnColons() {
+        guard case .treemap(let treemap)? = MermaidParser.parse("""
+        treemap-beta
+            "Root"
+                "A:::B": 5
+                "C:::D"
+                    "Leaf:::Two": 7
+                "E": 3:::hot
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(treemap.root.children.map(\.label), ["A:::B", "C:::D", "E"])
+        XCTAssertEqual(treemap.root.children[0].value, 5)
+        XCTAssertEqual(treemap.root.children[1].children.map(\.label), ["Leaf:::Two"])
+        XCTAssertEqual(treemap.root.children[2].value, 3, "a real :::class binding after a quoted label still strips")
+    }
 }
