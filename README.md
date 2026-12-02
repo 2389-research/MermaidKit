@@ -209,6 +209,9 @@ mermaid.js, and the failure mode is deliberate:
 - **Styling/interaction directives** (`%%{init:}%%`, `classDef`/`class`,
   `style`, `linkStyle`, `click`) → **ignored, not fatal**: the diagram still
   parses and renders with MermaidKit's own theme. Ditto comments (`%%`).
+  `diagnose(_:includeIgnoredStyling:)` reports the styling lines it ignored
+  (as `.info`, opt-in — notes still mean "show the source instead"),
+  including inline `:::class` bindings.
 - **Structural syntax that goes beyond the core** — much of it works:
   YAML front-matter (all types — the `title:` renders as mermaid.js's
   centred caption, other keys like `config:` are tolerated and ignored);
@@ -341,6 +344,11 @@ nodes, `NaN`/`Infinity`/`1e308` values, CRLF, RTL text. An adversarial suite
 (`AdversarialInputTests`) runs the full parse → layout → lint pipeline on all
 of it in CI. Numeric input is sanitized at the parser boundary
 (non-finite rejected, magnitude clamped) so geometry can't be poisoned.
+
+Oversized output degrades honestly too: a diagram whose layout exceeds the
+4000 pt canvas cap **scales to fit** (aspect ratio kept) instead of silently
+returning `nil` from the raster/PDF entry points — the same source `svg()`
+renders is never the one that vanishes.
 
 ## Terminal rendering (experimental)
 
@@ -507,7 +515,8 @@ the WebAssembly build
   numbers and did-you-mean suggestions for typo'd headers; for a source that
   parses, a `.note` at the line of a header that only begins with a type's
   name (any of the 30 types) and, in a flowchart, for each statement it left
-  out.
+  out — including an unquoted bracket left open, whose following line was
+  read as label text.
 
 ## Documentation
 
