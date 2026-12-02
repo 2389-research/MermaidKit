@@ -20,7 +20,12 @@ import MermaidLayout
 public enum MermaidRenderer {
 
     /// Renders Mermaid source to a native image, or nil if the source isn't a
-    /// recognized Mermaid diagram. The image auto-sizes to the diagram bounds.
+    /// recognized Mermaid diagram. The image auto-sizes to the diagram bounds,
+    /// except that content past the canvas cap (4000pt either way — a long
+    /// diagram, or any diagram at a large `textScale`) is scaled down to fit
+    /// rather than refused, so the aspect ratio is kept and the image is simply
+    /// smaller. Only an unparseable source (or an empty diagram) returns nil;
+    /// use ``svg(source:theme:spacing:)`` for exact-size vector output.
     public static func image(source: String, theme: DiagramTheme,
                              spacing: DiagramSpacing = .regular) -> PlatformImage? {
         // Apple pulls the image back out of the cached attachment string; Linux
@@ -378,7 +383,9 @@ public enum MermaidRenderer {
 
     /// The diagram as single-page vector PDF data — same layout and drawing
     /// as ``image(source:theme:spacing:)``, but resolution-independent: the
-    /// export/print path. Nil when the source doesn't parse.
+    /// export/print path. Nil when the source doesn't parse. An oversized
+    /// diagram gets the same scale-to-fit page the raster path gets, so the
+    /// page stays within the canvas cap.
     public static func pdfData(source: String, theme: DiagramTheme,
                                spacing: DiagramSpacing = .regular) -> Data? {
         DiagramRenderer.pdfData(source: source, theme: theme, spacing: spacing)

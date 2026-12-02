@@ -15,8 +15,9 @@ final class TextScaleTests: XCTestCase {
     private static let scales: [CGFloat] = [0.82, 1.118, 1.235, 1.35, 2, 3]
 
     /// Problems a fixture's text has, as readable lines; nil when the diagram
-    /// is past the renderer's 4000pt canvas guard at this size and isn't
-    /// drawn (the state fixture, 1755pt tall at 1×, at 3×).
+    /// wasn't drawn at all (the renderer now scales oversized content to fit
+    /// instead of refusing it, so this should never happen — see
+    /// `OversizedRenderTests`).
     private func problems(_ name: String, source: String, scale: CGFloat,
                           family: String? = nil) throws -> [String]? {
         // Cache-busting comment: the hook only fires on a real draw.
@@ -33,8 +34,7 @@ final class TextScaleTests: XCTestCase {
                                spacing: DiagramSpacing(textScale: scale))
         }
         guard let image else {
-            XCTAssertGreaterThanOrEqual(max(scene.size.width, scene.size.height), 4000,
-                                        "\(name) at \(scale)×: not drawn, yet within the canvas guard")
+            XCTFail("\(name) at \(scale)×: not drawn")
             return nil
         }
         // Force the deferred draw, and require it: with no text captured, every
