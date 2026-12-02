@@ -24,7 +24,7 @@ extension DiagramRenderer {
         guard let (diagram, metadata) = MermaidParser.parseWithMetadata(source) else { return nil }
         let plan = captionedPlan(renderPlan(for: diagram, theme: theme, spacing: spacing),
                                  caption: metadata.title, diagram: diagram, theme: theme, textScale: spacing.textScale)
-        guard let (canvasSize, originX, originY) =
+        guard let (canvasSize, originX, originY, fitScale) =
                 paddedCanvas(size: plan.size, edgePolylines: plan.edgePolylines) else { return nil }
 
         #if canImport(SilicaCairo) && !canImport(AppKit) && !canImport(UIKit)
@@ -38,7 +38,7 @@ extension DiagramRenderer {
         context.setFillColor(resolvedCGColor(theme.canvas))
         context.fill(CGRect(origin: .zero, size: canvasSize))
         context.saveGState()
-        context.translateBy(x: originX, y: originY)
+        placeContent(context, originX: originX, originY: originY, fitScale: fitScale)
         plan.draw(context)
         context.restoreGState()
         try? context.finish()
@@ -61,7 +61,7 @@ extension DiagramRenderer {
         // so flip it ourselves before the shared translation.
         context.translateBy(x: 0, y: canvasSize.height)
         context.scaleBy(x: 1, y: -1)
-        context.translateBy(x: originX, y: originY)
+        placeContent(context, originX: originX, originY: originY, fitScale: fitScale)
 
         // Pin appearance resolution exactly like the raster paths, so dynamic
         // platform colors resolve to the theme's variant, not the ambient one.
