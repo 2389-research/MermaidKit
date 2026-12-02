@@ -1238,4 +1238,28 @@ final class DiagramLayoutTests: XCTestCase {
         """) else { return XCTFail("parse failed") }
         XCTAssertEqual(radar.curves.map(\.values), [[1, 2, 3], [4, 5, 6]])
     }
+
+    func testRadarUnbalancedQuoteDoesNotSwallowTheRest() {
+        // Malformed input (an unclosed quote in a title): the statement ends
+        // at its line instead of swallowing every following line's axes and
+        // curves.
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b, c
+        title My "chart
+        curve x{1, 2, 3}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.count, 1)
+        XCTAssertEqual(radar.axes.count, 3)
+    }
+
+    func testRadarKeywordAfterTopLevelCommaStartsANewStatement() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, axis b
+        curve x{1, 2},curve y{3, 4}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.axes.map(\.label), ["a", "b"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2], [3, 4]])
+    }
 }

@@ -149,6 +149,15 @@ extension MermaidParser {
         while i < chars.count {
             let ch = chars[i]
             if inQuote {
+                // An unbalanced quote must not swallow the rest of the body:
+                // at top level a newline terminates the quote (the statement
+                // ends at its line, as the line-based parser read it).
+                if ch == "\n", depth == 0 {
+                    inQuote = false
+                    flush()
+                    i += 1
+                    continue
+                }
                 current.append(ch)
                 if ch == "\"" { inQuote = false }
                 i += 1
@@ -182,6 +191,14 @@ extension MermaidParser {
                 if depth == 0, let next = word(at: i), radarStatementKeywords.contains(next) {
                     flush()
                 }
+                continue
+            }
+            if depth == 0, ch == ",",
+               let next = word(at: i + 1), radarStatementKeywords.contains(next) {
+                // Mermaid's lexer treats a keyword after a top-level comma as
+                // the next statement (`curve x{1,2},curve y{3}` = two curves).
+                flush()
+                i += 1
                 continue
             }
             if ch.isWhitespace, depth == 0,
