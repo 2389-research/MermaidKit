@@ -8,9 +8,20 @@ public struct ParseDiagnostic: Hashable, Sendable {
         case error
         /// The source parses, but something the author wrote was set aside: a
         /// flowchart statement the parser couldn't read (left out of the
-        /// diagram), a stray `end`, an unknown direction. Styling ignored on
-        /// purpose (`classDef`, `style`, `click`…) isn't reported.
+        /// diagram), a stray `end`, an unknown direction, a header that only
+        /// begins with a type's name. Styling ignored on purpose (`classDef`,
+        /// `style`, `click`…) isn't a note — a diagram drawn whole must not
+        /// make a host fall back to the source — so it is reported as `.info`,
+        /// and only when the host asks (`diagnose(_:includeIgnoredStyling:)`).
         case note
+        /// Something the author wrote was dropped on purpose and nothing
+        /// structural was lost: styling the renderer doesn't draw (`classDef`,
+        /// `class`, `style`, `linkStyle`), whose meaning — a red box marking a
+        /// trust boundary, a green path for "done" — a host may want to hint
+        /// at. Only `diagnose(_:includeIgnoredStyling: true)` reports these, so
+        /// a host that treats a `.note` as "show the source instead" never
+        /// sees one unless it asks for them.
+        case info
     }
 
     public let severity: Severity
@@ -39,10 +50,62 @@ extension MermaidParser {
         "block-beta",
     ]
 
-    /// Explains a source that `parse` rejects, or, for a flowchart it accepts,
-    /// notes what it left out, or that it has nothing to draw (`.note`s;
-    /// other types return `[]` once they parse). Deliberately cheap — safe to call on every parse to build an
-    /// error UI, a log line, or a host's "show the source instead" check:
+    /// The header words each dispatched type reads, in the order `parseBody`
+    /// tries them, with the name a note calls the type by. A type's own words
+    /// include the spellings that carry more on the header line — `pie` for
+    /// `pie showData`/`pie title …`, `stateDiagram-v2`, `xychart-beta` — so a
+    /// legitimate suffix isn't mistaken for another word. The flowchart family
+    /// isn't here: `parseFlowchart` words its own header note.
+    private static let headerWords: [(prefix: String, words: [String], readAs: String)] = [
+        ("sequenceDiagram", ["sequenceDiagram"], "sequence diagram"),
+        ("pie", ["pie"], "pie chart"),
+        ("stateDiagram", ["stateDiagram", "stateDiagram-v2"], "state diagram"),
+        ("classDiagram", ["classDiagram", "classDiagram-v2"], "class diagram"),
+        ("erDiagram", ["erDiagram"], "ER diagram"),
+        ("gantt", ["gantt"], "gantt chart"),
+        ("timeline", ["timeline"], "timeline"),
+        ("mindmap", ["mindmap"], "mindmap"),
+        ("journey", ["journey"], "user journey"),
+        ("quadrantChart", ["quadrantChart"], "quadrant chart"),
+        ("packet", ["packet", "packet-beta"], "packet diagram"),
+        ("xychart", ["xychart", "xychart-beta"], "xy chart"),
+        ("kanban", ["kanban"], "kanban board"),
+        ("radar", ["radar", "radar-beta"], "radar chart"),
+        ("treeView", ["treeView", "treeView-beta"], "tree view"),
+        ("venn", ["venn", "venn-beta"], "venn diagram"),
+        ("cynefin", ["cynefin", "cynefin-beta"], "cynefin diagram"),
+        ("ishikawa", ["ishikawa", "ishikawa-beta"], "ishikawa diagram"),
+        ("eventmodeling", ["eventmodeling"], "eventmodeling diagram"),
+        ("swimlane", ["swimlane", "swimlane-beta"], "swimlane diagram"),
+        ("wardley", ["wardley", "wardley-beta"], "wardley map"),
+        ("treemap", ["treemap", "treemap-beta"], "treemap"),
+        ("gitGraph", ["gitGraph"], "git graph"),
+        ("sankey", ["sankey", "sankey-beta"], "sankey diagram"),
+        ("requirementDiagram", ["requirementDiagram"], "requirement diagram"),
+        ("zenuml", ["zenuml"], "ZenUML sequence"),
+        ("C4", ["C4Context", "C4Container", "C4Component", "C4Dynamic", "C4Deployment"], "C4 diagram"),
+        ("architecture", ["architecture", "architecture-beta"], "architecture diagram"),
+        ("block-beta", ["block-beta"], "block diagram"),
+    ]
+
+    /// A note for a header whose first word isn't a spelling the dispatched
+    /// type reads (`mindmapx`, `pieChart`), or nil when it reads as written.
+    /// `parseBody` matches a prefix on purpose — the body usually still draws —
+    /// so a host that only parses never loses the diagram, and this is how
+    /// `diagnose` tells it the type was a guess.
+    private static func unknownHeaderNote(_ header: String, line: Int) -> ParseDiagnostic? {
+        let word = String(header.split(whereSeparator: \.isWhitespace).first ?? "")
+        guard let type = headerWords.first(where: { word.hasPrefix($0.prefix) }),
+              !type.words.contains(word) else { return nil }
+        return .init(severity: .note, line: line,
+                     message: "unknown header '\(word)'; read as a \(type.readAs)")
+    }
+
+    /// Explains a source that `parse` rejects, or, for a source it accepts,
+    /// notes what it left out, what it has nothing to draw for, and a header
+    /// that only began with a type's name (`.note`s). Deliberately cheap — safe
+    /// to call on every parse to build an error UI, a log line, or a host's
+    /// "show the source instead" check:
     ///
     /// ```swift
     /// guard let diagram = MermaidParser.parse(source) else {
@@ -50,7 +113,13 @@ extension MermaidParser {
     ///     // "line 1: unknown diagram type 'flowchar' — did you mean 'flowchart'?"
     /// }
     /// ```
-    public static func diagnose(_ source: String) -> [ParseDiagnostic] {
+    ///
+    /// Styling the renderer ignores on purpose is a separate, opt-in signal:
+    /// pass `includeIgnoredStyling: true` to also get a `.info` at each
+    /// `classDef`/`class`/`style`/`linkStyle` line the diagram didn't draw, and
+    /// at each inline `:::class` binding, so a host can say "styling not
+    /// shown" without treating the diagram as one to fall back from.
+    public static func diagnose(_ source: String, includeIgnoredStyling: Bool = false) -> [ParseDiagnostic] {
         // Whole-source guards, in the same order parse() applies them.
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return [.init(severity: .error, line: nil, message: "source is empty")]
@@ -70,7 +139,12 @@ extension MermaidParser {
         let headerLine = headerIndex + 1
         let headerWord = String(header.split(separator: " ").first ?? "")
 
-        if parse(source) != nil { return setAsideNotes(source) }
+        if let diagram = parse(source) {
+            let notes = notesForParsedSource(source)
+            guard includeIgnoredStyling else { return notes }
+            // Source order, so a host showing the lines reads them in order.
+            return (notes + ignoredStylingNotes(diagram, source: source)).sorted { ($0.line ?? 0) < ($1.line ?? 0) }
+        }
 
         // The header was recognized but the parse still failed: either the
         // flowchart edge cap, or a body the type parser couldn't use.
@@ -101,12 +175,14 @@ extension MermaidParser {
 
     /// A `.note` for each statement a flowchart that parses set aside, and for
     /// each statement an unquoted `[` or `(` folded the lines after it into, at
-    /// the line the statement starts on; `[]` for every other type.
-    private static func setAsideNotes(_ source: String) -> [ParseDiagnostic] {
-        let body = strippingMetadata(from: source).lines
-            .map { (text: $0.text.trimmingCharacters(in: .whitespaces), line: $0.line) }
-            .filter { !$0.text.isEmpty && !$0.text.hasPrefix("%%") }
-        guard let header = body.first?.text, header.hasPrefix("graph") || header.hasPrefix("flowchart") else { return [] }
+    /// the line the statement starts on; for any other type, one for a header
+    /// whose word isn't a spelling of the type it dispatched to.
+    private static func notesForParsedSource(_ source: String) -> [ParseDiagnostic] {
+        let body = contentLines(source)
+        guard let header = body.first else { return [] }
+        guard header.text.hasPrefix("graph") || header.text.hasPrefix("flowchart") else {
+            return unknownHeaderNote(header.text, line: header.line).map { [$0] } ?? []
+        }
 
         // Each statement, with the line it starts on and whether an unquoted
         // opener folded the lines after it into its label.
@@ -140,6 +216,74 @@ extension MermaidParser {
                                          message: "the flowchart has no nodes, so there's nothing to draw; it renders empty")))
         }
         return notes.sorted { $0.order < $1.order }.map(\.note)
+    }
+
+    /// The source's body lines as the parsers see them — front matter and the
+    /// `accTitle:`/`accDescr:` statements stripped, blanks and `%%` comments
+    /// dropped, each trimmed — with its 1-based line in the source.
+    private static func contentLines(_ source: String) -> [(text: String, line: Int)] {
+        strippingMetadata(from: source).lines
+            .map { (text: $0.text.trimmingCharacters(in: .whitespaces), line: $0.line) }
+            .filter { !$0.text.isEmpty && !$0.text.hasPrefix("%%") }
+    }
+
+    /// A `.info` at each line whose styling the renderer drops on purpose, in
+    /// source order — the opt-in half of `diagnose`. Only the statements the
+    /// type's parser actually skips as styling: the theme draws every node the
+    /// same, so a host that wants to say "the colours aren't shown" has no
+    /// other way to tell that the source asked for them.
+    private static func ignoredStylingNotes(_ diagram: MermaidDiagram, source: String) -> [ParseDiagnostic] {
+        // A styling keyword, and whether the type's parser requires it to end
+        // where it does (`style A …`) or skips any statement only BEGINNING
+        // with it — block's and venn's tests are bare prefixes, so `styleset
+        // fill:red` is dropped there too, and the scan says so.
+        let keywords: [(text: String, wholeWord: Bool)]
+        // Flowchart and treemap strip an inline `:::className` binding out of
+        // wherever it lands in a statement (`A --> B:::hot`), so it is never a
+        // statement-initial keyword and gets its own test.
+        let inlineClass: Bool
+        switch diagram {
+        case .flowchart:
+            keywords = [("classDef", true), ("class", true), ("style", true), ("linkStyle", true)]
+            inlineClass = true
+        case .block:
+            keywords = [("classDef", false), ("class", true), ("style", false)]
+            inlineClass = false
+        case .treemap:
+            keywords = [("classDef", true), ("class", true)]
+            inlineClass = true
+        case .venn:
+            keywords = [("style", false), ("classDef", true), ("class", true)]
+            inlineClass = false
+        default: return []
+        }
+
+        let lines = contentLines(source)
+        // A flowchart's `;`-joined statements are styling one at a time
+        // (`A --> B; classDef hot fill:#f96`), so it reads them as the parser
+        // does; the other types are one statement per line.
+        let statements: [(text: String, line: Int)]
+        if case .flowchart = diagram {
+            statements = joinedFlowchartLines(lines.map(\.text)).flatMap { statement in
+                flowchartStatements(statement.text).map { (text: $0, line: lines[statement.line].line) }
+            }
+        } else {
+            statements = lines
+        }
+
+        return statements.compactMap { statement in
+            if let keyword = keywords.first(where: {
+                $0.wholeWord ? startsWithKeyword(statement.text, $0.text) : statement.text.hasPrefix($0.text)
+            }) {
+                return ParseDiagnostic(
+                    severity: .info, line: statement.line,
+                    message: "'\(keyword.text)' styling is ignored; the theme draws the diagram in its own colours")
+            }
+            guard inlineClass, statement.text.contains(":::") else { return nil }
+            return ParseDiagnostic(
+                severity: .info, line: statement.line,
+                message: "an inline ':::class' binding is ignored; the theme draws the diagram in its own colours")
+        }
     }
 
     /// The prefix `parse` actually matches for a canonical header ("pie"
