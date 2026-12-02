@@ -1381,4 +1381,41 @@ final class DiagramLayoutTests: XCTestCase {
         XCTAssertEqual(radar.axes.map(\.label), ["a", "b"])
         XCTAssertEqual(radar.curves.map(\.values), [[1, 2], [3, 4]])
     }
+
+    // MARK: #140 — CRLF sources parse like LF sources
+
+    /// Windows line endings parse identically: `parseBody` splits on `\n`
+    /// and trims `.whitespaces` (which excludes CR), so without normalization
+    /// every line kept a trailing `\r` — headers stopped dispatching and
+    /// `Double("5\r")` was nil (#140).
+    func testCRLFSourceParsesLikeLF() {
+        let lf = "flowchart LR\n  A --> B\n"
+        let crlf = "flowchart LR\r\n  A --> B\r\n"
+        guard case .flowchart(let lfChart)? = MermaidParser.parse(lf),
+              case .flowchart(let crlfChart)? = MermaidParser.parse(crlf) else {
+            return XCTFail("both line endings should parse")
+        }
+        XCTAssertEqual(lfChart.nodes.count, crlfChart.nodes.count)
+        XCTAssertEqual(lfChart.edges.count, crlfChart.edges.count)
+
+        // The value-losing forms: a trailing CR defeated the value parse.
+        let pieLF = "pie\n  \"A\": 5\n"
+        let pieCRLF = "pie\r\n  \"A\": 5\r\n"
+        guard case .pie(let p)? = MermaidParser.parse(pieCRLF) else {
+            return XCTFail("CRLF pie should parse")
+        }
+        XCTAssertEqual(p.slices.first?.value, 5)
+        guard case .pie(let lfPie)? = MermaidParser.parse(pieLF) else {
+            return XCTFail("LF pie should parse")
+        }
+        XCTAssertEqual(p.slices.map(\.label), lfPie.slices.map(\.label))
+        XCTAssertEqual(p.slices.map(\.value), lfPie.slices.map(\.value))
+
+        // Lone CR (classic Mac) normalizes too.
+        let cr = "pie\r  \"A\": 5\r"
+        XCTAssertNotNil(MermaidParser.parse(cr))
+
+        // The diagnose path sees the same normalization.
+        XCTAssertEqual(MermaidParser.diagnose(crlf), [])
+    }
 }
