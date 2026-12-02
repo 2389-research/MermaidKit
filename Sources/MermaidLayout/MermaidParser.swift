@@ -130,12 +130,20 @@ public enum MermaidParser {
         _ source: String
     ) -> (diagram: MermaidDiagram, metadata: DiagramMetadata)? {
         guard source.count <= maxTextSize else { return nil }
+        // Normalize Windows line endings before anything reads lines: CRLF
+        // sources (`\r\n`) split on `\n` and every line keeps a trailing
+        // `\r` — headers stop matching dispatch, `Double("5\r")` is nil, and
+        // whole diagrams reject (#140). Stripping the CR up front fixes
+        // every dialect at once; GitLogParser/DippinParser keep their own
+        // local guards for their own entry points.
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
         // YAML front-matter (`---\ntitle: ...\n---`) precedes the header in
         // doc examples; without stripping it, `---` became the header and
         // every config-bearing example fell back to styled source. The same
         // pass removes `accTitle:`/`accDescr:` statements so no dialect ever
         // sees them as content (they read back via the returned metadata).
-        let (body, metadata) = stripMetadata(from: source)
+        let (body, metadata) = stripMetadata(from: normalized)
         guard let diagram = parseBody(body) else { return nil }
         return (diagram, metadata)
     }
