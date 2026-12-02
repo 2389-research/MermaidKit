@@ -337,6 +337,11 @@ nodes, `NaN`/`Infinity`/`1e308` values, CRLF, RTL text. An adversarial suite
 of it in CI. Numeric input is sanitized at the parser boundary
 (non-finite rejected, magnitude clamped) so geometry can't be poisoned.
 
+Oversized output degrades honestly too: a diagram whose layout exceeds the
+4000 pt canvas cap **scales to fit** (aspect ratio kept) instead of silently
+returning `nil` from the raster/PDF entry points — the same source `svg()`
+renders is never the one that vanishes.
+
 ## Terminal rendering (experimental)
 
 `mermaidkit-term` is a CLI that renders Mermaid, DOT, Dippin, or `git log` source
@@ -500,7 +505,8 @@ the WebAssembly build
   layout engines are public for hosts that want geometry without pixels.
 - `MermaidParser.diagnose(_:)` — why a source failed to parse, with line
   numbers and did-you-mean suggestions for typo'd headers; for a flowchart
-  that parses, a `.note` for each statement it left out.
+  that parses, a `.note` for each statement it left out (including an
+  unquoted bracket left open, whose following line was read as label text).
 
 ## Documentation
 
