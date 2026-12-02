@@ -32,10 +32,12 @@ extension DiagramLayoutEngine {
         // Flow totals and predecessor lists.
         var inValue = [Double](repeating: 0, count: n)
         var outValue = [Double](repeating: 0, count: n)
+        var outDegree = [Int](repeating: 0, count: n)
         var incoming: [[Int]] = Array(repeating: [], count: n)
         for link in d.links {
             guard let s = index[link.source], let t = index[link.target] else { continue }
             outValue[s] += link.value
+            outDegree[s] += 1
             inValue[t] += link.value
             incoming[t].append(s)
         }
@@ -57,13 +59,16 @@ extension DiagramLayoutEngine {
         var depths = (0..<n).map { depth($0) }
         let deepest = depths.max() ?? 0
         // Justify alignment (d3-sankey's default `nodeAlign`): a SINK — a node
-        // with no outgoing flow — belongs in the RIGHTMOST column, not merely
+        // with no outgoing link — belongs in the RIGHTMOST column, not merely
         // at its longest path from a source. Without this, "Shipping"
         // (Crude Oil → Refined Fuels → Shipping) has depth 2 and floats in a
         // middle column instead of lining up on the right edge with the other
         // outputs (Useful Energy, Waste Heat, Grid Losses), exactly as Clint
-        // spotted. `outValue[i] == 0` ⇔ the node emits nothing ⇔ it's a sink.
-        for i in 0..<n where outValue[i] <= 0 { depths[i] = deepest }
+        // spotted. A sink is a node with no outgoing LINK, not one whose
+        // outgoing flow totals zero: a zero-value row still writes a link, and
+        // giving its source the sink column would push it right of the node it
+        // flows into (#136).
+        for i in 0..<n where outDegree[i] == 0 { depths[i] = deepest }
         let maxDepth = depths.max() ?? 0
 
         // Group node indices by column, preserving first-appearance order.

@@ -1117,4 +1117,57 @@ final class DiagramLayoutTests: XCTestCase {
         let mergeEdges = layout.edges.filter { abs($0.to.x - layout.commits[2].center.x) < 0.5 }
         XCTAssertEqual(mergeEdges.count, 2)
     }
+
+    // MARK: #136 — a sankey zero-value row is kept
+
+    /// #136: mermaid.js keeps a zero-value row — both of its nodes, plus a
+    /// link whose value is 0 (checked with tools/mermaid-oracle against
+    /// mermaid 12.2.0: `API,Queue,0` yields nodes API and Queue and a link of
+    /// value 0). MermaidKit dropped the row and its nodes silently.
+    func testSankeyZeroValueRowKeepsItsNodes() {
+        guard case .sankey(let sankey)? = MermaidParser.parse("""
+        sankey-beta
+        API,Queue,0
+        Queue,DB,40
+        """) else { return XCTFail("a zero-value row killed the parse") }
+        XCTAssertEqual(sankey.nodes, ["API", "Queue", "DB"])
+        XCTAssertEqual(sankey.links.map(\.value), [0, 40])
+        XCTAssertEqual(sankey.links.map(\.source), ["API", "Queue"])
+    }
+
+    /// The kept row is drawn as a zero-width ribbon between two real bars: the
+    /// band's top and bottom edges coincide, and its source stays in the column
+    /// left of the node it flows into (a written link makes it no sink) with a
+    /// visible bar of its own.
+    func testSankeyZeroValueLinkDrawsZeroWidthRibbon() {
+        guard case .sankey(let sankey)? = MermaidParser.parse("sankey-beta\nAPI,Queue,0\nQueue,DB,40") else {
+            return XCTFail("parse failed")
+        }
+        let layout = DiagramLayoutEngine.layout(sankey, measure: measure)
+        XCTAssertEqual(layout.nodes.map(\.label), ["API", "Queue", "DB"])
+        XCTAssertEqual(layout.links.count, 2)
+        let zero = layout.links[0]
+        XCTAssertEqual(zero.sourceTop.y, zero.sourceBottom.y, accuracy: 0.001,
+                       "a zero-value ribbon has no thickness at the source")
+        XCTAssertEqual(zero.targetTop.y, zero.targetBottom.y, accuracy: 0.001,
+                       "a zero-value ribbon has no thickness at the target")
+        XCTAssertLessThan(zero.sourceTop.x, zero.targetTop.x,
+                          "the ribbon still runs left-to-right into its target")
+        for node in layout.nodes {
+            XCTAssertGreaterThan(node.rect.height, 0, "every kept node keeps a bar")
+        }
+    }
+
+    /// A chart of nothing but zero-value rows is still a chart: the rows, their
+    /// nodes and their (zero-width) links all survive.
+    func testSankeyAllZeroValueRowsStillDraw() {
+        guard case .sankey(let sankey)? = MermaidParser.parse("sankey-beta\nA,B,0\nB,C,0") else {
+            return XCTFail("all-zero rows killed the parse")
+        }
+        XCTAssertEqual(sankey.nodes, ["A", "B", "C"])
+        XCTAssertEqual(sankey.links.map(\.value), [0, 0])
+        let layout = DiagramLayoutEngine.layout(sankey, measure: measure)
+        XCTAssertEqual(layout.nodes.count, 3)
+        XCTAssertEqual(layout.links.count, 2)
+    }
 }

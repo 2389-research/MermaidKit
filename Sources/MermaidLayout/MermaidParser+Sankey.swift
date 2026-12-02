@@ -6,7 +6,8 @@ import Foundation
 /// placement and tinting stay stable.
 public struct SankeyDiagram: Hashable, Sendable {
     /// One weighted flow; `source`/`target` are names in `nodes`, and
-    /// `value` is always > 0.
+    /// `value` is >= 0. A zero-value row is a real flow — mermaid.js keeps its
+    /// nodes and draws the ribbon with zero thickness (#136) — so it is kept.
     public struct Link: Hashable, Sendable {
         public let source: String
         public let target: String
@@ -33,8 +34,8 @@ public struct SankeyDiagram: Hashable, Sendable {
 extension MermaidParser {
 
     /// Parses `sankey-beta` body rows: CSV `source,target,value` links
-    /// (quoted fields may contain commas; value must be > 0). Nil when no
-    /// link parses.
+    /// (quoted fields may contain commas; value must be >= 0 — mermaid.js
+    /// keeps a zero-value row, nodes and all). Nil when no link parses.
     static func parseSankey(body: [String]) -> SankeyDiagram? {
         var nodes: [String] = []
         var seen: Set<String> = []
@@ -52,7 +53,7 @@ extension MermaidParser {
             let source = fields[0].trimmingCharacters(in: .whitespaces)
             let target = fields[1].trimmingCharacters(in: .whitespaces)
             let valueText = fields[2].trimmingCharacters(in: .whitespaces)
-            guard let value = MermaidParser.finiteDouble(valueText), value > 0,
+            guard let value = MermaidParser.finiteDouble(valueText), value >= 0,
                   !source.isEmpty, !target.isEmpty else { continue }
             note(source)
             note(target)
