@@ -1117,4 +1117,57 @@ final class DiagramLayoutTests: XCTestCase {
         let mergeEdges = layout.edges.filter { abs($0.to.x - layout.commits[2].center.x) < 0.5 }
         XCTAssertEqual(mergeEdges.count, 2)
     }
+
+    // MARK: A pie chart's negative slice
+
+    /// mermaid rejects a pie with a negative slice value outright ("Negative
+    /// values are not allowed in pie charts"). Degrading to the slices it can
+    /// draw is allowed; losing one in silence isn't, so `diagnose` names the
+    /// line (#135).
+    func testPieNegativeSliceStillDrawsAndIsNoted() {
+        let source = """
+        pie showData
+          "API" : 60
+          "DB" : -20
+          "Cache" : 40
+        """
+        guard case .pie(let pie)? = MermaidParser.parse(source) else { return XCTFail("expected a pie chart") }
+        XCTAssertEqual(pie.slices.map(\.label), ["API", "Cache"])
+        XCTAssertEqual(pie.slices.map(\.value), [60, 40])
+
+        // The two slices mermaid would draw (had it accepted the chart) are
+        // what the reader sees: they renormalize over 100.
+        let layout = DiagramLayoutEngine.layout(pie, measure: measure)
+        XCTAssertEqual(layout.slices.map(\.label), ["API", "Cache"])
+        XCTAssertEqual(layout.slices[0].fraction, 0.6, accuracy: 0.001)
+
+        let notes = MermaidParser.diagnose(source)
+        XCTAssertEqual(notes.count, 1)
+        XCTAssertEqual(notes.first?.severity, .note)
+        XCTAssertEqual(notes.first?.line, 3, "the note names the row the value was written on")
+        XCTAssertTrue(notes.first?.message.contains("-20") == true)
+    }
+
+    /// The note's line is the source line, so a `title` line above the slices
+    /// (which the parser reads as the title) doesn't shift it.
+    func testPieNegativeSliceNoteKeepsItsSourceLine() {
+        let source = """
+        pie
+          title Pets
+          "Dogs" : 40
+          "Fish" : -3
+        """
+        guard case .pie(let pie)? = MermaidParser.parse(source) else { return XCTFail("expected a pie chart") }
+        XCTAssertEqual(pie.title, "Pets")
+        XCTAssertEqual(pie.slices.map(\.label), ["Dogs"])
+        XCTAssertEqual(MermaidParser.diagnose(source).first?.line, 4)
+    }
+
+    /// Nothing but negative slices is mermaid's rejection too, so the chart is
+    /// refused — with an error, not a chart drawn empty.
+    func testPieWithOnlyNegativeSlicesIsRefused() {
+        let source = "pie\n  \"A\" : -5"
+        XCTAssertNil(MermaidParser.parse(source))
+        XCTAssertEqual(MermaidParser.diagnose(source).first?.severity, .error)
+    }
 }
