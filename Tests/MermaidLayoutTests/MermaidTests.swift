@@ -1170,4 +1170,70 @@ final class DiagramLayoutTests: XCTestCase {
         XCTAssertNil(MermaidParser.parse(source))
         XCTAssertEqual(MermaidParser.diagnose(source).first?.severity, .error)
     }
+
+    // MARK: Quadrant charts at the origin
+
+    /// mermaid's point values are `/^(?:(1)|(0(.\d+)?))/` — `0` is one of them —
+    /// and its scale maps the domain 0…1 with no clamp, so a point at the
+    /// origin lands on the plot's bottom-left corner, where the axes cross
+    /// (#139).
+    func testQuadrantOriginPointLandsOnTheAxisCrossing() {
+        guard case .quadrant(let chart)? = MermaidParser.parse("""
+        quadrantChart
+          x-axis Low --> High
+          y-axis Low --> High
+          "Mid": [0.5, 0.5]
+          "Origin": [0, 0]
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(chart.points.map(\.label), ["Mid", "Origin"])
+        XCTAssertEqual(chart.points[1].x, 0)
+        XCTAssertEqual(chart.points[1].y, 0)
+
+        let layout = DiagramLayoutEngine.layout(chart, measure: measure)
+        let origin = layout.points.first { $0.label == "Origin" }!
+        XCTAssertEqual(origin.position.x, layout.plotRect.minX, accuracy: 0.001, "x = 0 is the left edge")
+        XCTAssertEqual(origin.position.y, layout.plotRect.maxY, accuracy: 0.001, "y = 0 is the bottom edge")
+        // 0.5, 0.5 is the middle: the crossing of the two quadrant lines.
+        let mid = layout.points.first { $0.label == "Mid" }!
+        XCTAssertEqual(mid.position.x, layout.plotRect.midX, accuracy: 0.001)
+        XCTAssertEqual(mid.position.y, layout.plotRect.midY, accuracy: 0.001)
+    }
+
+    /// mermaid's grammar accepts a `quadrantChart` with nothing plotted — the
+    /// header alone, or axes and quadrant names and no points — and renders
+    /// the empty grid: four quarters with their names and axis-end labels, and
+    /// no dots. MermaidKit refused the chart outright, which sent the host to
+    /// the source (#139).
+    func testQuadrantWithNoPointsDrawsTheEmptyGrid() {
+        let source = """
+        quadrantChart
+          x-axis Low --> High
+          y-axis Low --> High
+          quadrant-1 Grow
+          quadrant-3 Cut
+        """
+        guard case .quadrant(let chart)? = MermaidParser.parse(source) else {
+            return XCTFail("an empty grid should parse")
+        }
+        XCTAssertEqual(chart.points, [])
+        XCTAssertEqual(chart.quadrants[0], "Grow")
+        // mermaid draws it without a word, and so does `diagnose`.
+        XCTAssertEqual(MermaidParser.diagnose(source), [])
+
+        let layout = DiagramLayoutEngine.layout(chart, measure: measure)
+        XCTAssertTrue(layout.points.isEmpty)
+        XCTAssertEqual(layout.quadrantRects.count, 4)
+        XCTAssertEqual(layout.quadrantLabels.map(\.text), ["Grow", "Cut"])
+        XCTAssertEqual(layout.xAxisLabels.map(\.text), ["Low", "High"])
+        XCTAssertEqual(layout.yAxisLabels.map(\.text), ["Low", "High"])
+        XCTAssertGreaterThan(layout.size.width, 0)
+        XCTAssertGreaterThan(layout.size.height, 0)
+
+        // The header alone is a chart in mermaid too: the bare grid.
+        guard case .quadrant(let bare)? = MermaidParser.parse("quadrantChart") else {
+            return XCTFail("a bare header should parse")
+        }
+        XCTAssertEqual(bare.points, [])
+        XCTAssertEqual(DiagramLayoutEngine.layout(bare, measure: measure).quadrantRects.count, 4)
+    }
 }
