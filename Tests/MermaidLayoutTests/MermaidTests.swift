@@ -1170,4 +1170,72 @@ final class DiagramLayoutTests: XCTestCase {
         XCTAssertEqual(layout.nodes.count, 3)
         XCTAssertEqual(layout.links.count, 2)
     }
+
+    // MARK: #137 — radar reads multiple statements per line
+
+    /// #137: mermaid's radar grammar reads the body as a stream of statements,
+    /// not one per line, so `curve a{…} curve b{…}` on one line is TWO curves
+    /// (checked with tools/mermaid-oracle against mermaid 12.2.0, which returns
+    /// both). MermaidKit kept the first and dropped the rest.
+    func testRadarMultipleCurvesOnOneLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b, c
+        curve x{1, 2, 3} curve y{4, 5, 6}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.map(\.label), ["x", "y"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2, 3], [4, 5, 6]])
+    }
+
+    /// The same on one line, keyed entries and labelled curves — and flush
+    /// against each other, with no space between the brace and `curve`.
+    func testRadarMultipleKeyedCurvesOnOneLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b
+        curve x["X"]{a: 1, b: 2}curve y["Y"]{a: 3, b: 4}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.map(\.label), ["X", "Y"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2], [3, 4]])
+    }
+
+    /// Any mixture of statements may share a line: mermaid reads
+    /// `axis … curve … curve … max …` on one line as four statements.
+    func testRadarMixedStatementsOnOneLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b curve x{1, 2} curve y{3, 4} max 50
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.axes.map(\.key), ["a", "b"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2], [3, 4]])
+        XCTAssertEqual(radar.maxValue, 50)
+    }
+
+    /// `title` is the one line-scoped statement: its text runs to the end of
+    /// its line, so the words after it are title text, not an `axis` statement
+    /// (mermaid titles this chart "T axis a, b" and declares no axis there).
+    func testRadarTitleRunsToTheEndOfItsLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        title T axis a, b
+        axis a, b
+        curve x{1, 2}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.title, "T axis a, b")
+        XCTAssertEqual(radar.axes.map(\.key), ["a", "b"])
+        XCTAssertEqual(radar.curves.count, 1)
+    }
+
+    /// A statement may also span lines, since a newline is only a separator.
+    func testRadarCurveSpansLines() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b, c
+        curve x{
+          1, 2, 3
+        }
+        curve y{4, 5, 6}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2, 3], [4, 5, 6]])
+    }
 }
