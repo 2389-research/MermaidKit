@@ -1,5 +1,40 @@
 # Changelog
 
+## 2.11.0 — Diagrams that refuse nothing
+
+Three fixes where MermaidKit used to hand back nothing, or something you never
+wrote, when a diagram pushed the edges of the parser or the canvas.
+
+### Fixed
+
+- **Oversized diagrams now scale to fit instead of vanishing (#122).** A layout
+  wider or taller than the 4000 pt canvas cap used to make every raster and PDF
+  entry point return `nil` silently — `svg()` drew the same source fine, and
+  turning up Dynamic Type could make an ordinary flowchart disappear. The cap
+  now scales the drawing down to fit (aspect ratio preserved, 6 pt pad kept);
+  content inside the cap is unchanged, and the SVG/SceneWire contract is
+  byte-identical (`COMBINED b26cce4b4a877478` unchanged).
+- **Quoted edge labels no longer draw their quotes (#123).** `-- "sends request"
+  -->` draws `sends request`, matching mermaid.js, for all five link forms.
+- **Labels that span lines, and edge text without spaces, survive (#124).**
+  A quoted label written across two lines (`A["Title` newline `detail"]`) reads
+  as one label instead of being cut in half (it also no longer swallows the
+  statement that follows it); a subgraph title written the same way draws its
+  real text; and `A --text--> B` — inline edge text without surrounding spaces —
+  parses exactly like `A -- text --> B`. This follows mermaid.js's own lexer,
+  which reads unquoted label text across newlines too; when an *unquoted*
+  bracket is left open, the chart still draws (mermaid rejects it) but
+  `diagnose` now emits a note naming the line so nothing is swallowed silently.
+
+### Tests
+
+- macOS package tests: 596 (0 failures, 4 env-gated skips).
+- New `OversizedRenderTests` (7) covering image, PNG, PDF, attachment and text
+  scale 1×/2×, plus a Linux oversized test that exercises Silica's
+  scale-to-fit path end-to-end in the `LinuxRaster` CI job.
+- Flowchart parser: 5 regression tests from the issues' repros, and the
+  mermaid.js oracle differential shows no new divergences.
+
 ## 2.10.2 — Every SVG label is well-formed XML
 
 A fix to SVG export, from #119. Output changes only for labels holding one
