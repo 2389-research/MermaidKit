@@ -273,21 +273,32 @@ public enum MermaidParser {
     /// such a label in two: both halves, and whatever followed on the second
     /// line, were set aside. Mermaid's lexer reads a label across lines, and so
     /// does this. The newline joins as a label line break, as `<br>` is read.
-    /// Each entry carries the index of the line it starts on.
-    static func joinedFlowchartLines(_ lines: [String]) -> [(text: String, line: Int)] {
-        var joined: [(text: String, line: Int)] = []
+    /// Each entry carries the index of the line it starts on, and whether an
+    /// unquoted shape opener folded a following line into it: a quote, a `|`
+    /// or `@{` opened a label the author meant, while a bare `[` or `(` is as
+    /// often a typo, so `diagnose` can name the line a fold may have eaten.
+    static func joinedFlowchartLines(_ lines: [String]) -> [(text: String, line: Int, foldedUnquoted: Bool)] {
+        var joined: [(text: String, line: Int, foldedUnquoted: Bool)] = []
         // The lines so far of a statement whose label a line left open.
-        var open: (text: String, line: Int)?
+        var open: (text: String, line: Int, foldedUnquoted: Bool)?
         var mode = FlowchartLexMode.statement
+        /// Whether `mode` is a shape's text a raw opener left open (`[…]`,
+        /// `(…)`, `{…}`, `>…]`) — not a quote, a `|` or `@{`'s shape data.
+        func readsLabelText(_ mode: FlowchartLexMode) -> Bool {
+            if case .shape(let shape) = mode { return shape.readsText }
+            return false
+        }
         for (index, line) in lines.enumerated() {
             let text = open.map { $0.text + "\n" + line } ?? line
+            // What folds this line in, if a line did.
+            let foldedUnquoted = open.map { $0.foldedUnquoted || readsLabelText(mode) } ?? false
             let end = lexFlowchart(line, splitting: false, starting: mode).end
             if case .statement = end {
-                joined.append((text, open?.line ?? index))
+                joined.append((text, open?.line ?? index, foldedUnquoted))
                 open = nil
                 mode = .statement
             } else {
-                open = (text, open?.line ?? index)
+                open = (text, open?.line ?? index, foldedUnquoted)
                 mode = end
             }
         }
@@ -312,7 +323,12 @@ public enum MermaidParser {
     /// its shape's closers (`]]` for `[[`, `)]` for `[(`, `/]` or `\]`
     /// for `[/`…, from `shapeDelimiters`), with no nesting — `(`, `)` or
     /// another `[` inside `[…]` is text.
-    private struct FlowchartShape { let closers: [[Character]] }
+    private struct FlowchartShape {
+        let closers: [[Character]]
+        /// Whether its opener reads label text (`[…]`, `(…)`) rather than
+        /// `@{`'s shape data: only text reads the next line as its own.
+        let readsText: Bool
+    }
 
     /// Where `lexFlowchart`'s scan is. A label may run past the end of a line,
     /// so a line can start inside one (`starting`), and the mode a line ends in
@@ -353,7 +369,9 @@ public enum MermaidParser {
             let opens = shapeDelimiters.map { Array($0.open) }.filter { $0 != [">"] && starts($0, at) }
             guard let open = opens.max(by: { $0.count < $1.count }) else { return nil }
             let closers = shapeDelimiters.filter { Array($0.open) == open }.map { Array($0.close) }
-            return (FlowchartShape(closers: closers), open.count)
+            // `@{` opens mermaid's shape data (`A@{ shape: rect }`), not text.
+            let readsText = !(at > 0 && chars[at - 1] == "@" && chars[at] == "{")
+            return (FlowchartShape(closers: closers, readsText: readsText), open.count)
         }
         func closes(_ shape: FlowchartShape, at: Int) -> Int? {
             shape.closers.first { at + $0.count <= chars.count && Array(chars[at..<at + $0.count]) == $0 }?.count
@@ -466,7 +484,7 @@ public enum MermaidParser {
                 case ">":
                     // `A>flag]` (asymmetric) — not a link's arrowhead.
                     if let prev = current.last, isIDCharacter(prev) {
-                        mode = .shape(FlowchartShape(closers: [["]"]]))
+                        mode = .shape(FlowchartShape(closers: [["]"]], readsText: true))
                     }
                 case "|": mode = .pipe
                 case "-", "=":
@@ -537,7 +555,10 @@ public enum MermaidParser {
     /// `A["quoted"]` as `sends` and `quoted`: the quotes delimit the label,
     /// they aren't part of it — one pair, so a label whose own text ends in a
     /// quote (`|say "hi"|`) keeps it. Both a node's text and a `|…|` label go
-    /// through here, so the two can't disagree on what's quoted.
+    /// through here, so the two can't disagree on what's quoted. A doubled
+    /// outer pair (`A[""x""]`) leaves one pair's worth of quotes, `"x"`,
+    /// where mermaid shows `x`; the subgraph title path still trims every
+    /// quote character.
     static func quotedLabelText(_ raw: String) -> String {
         let text = raw.trimmingCharacters(in: .whitespaces)
         guard text.count > 1, text.hasPrefix("\""), text.hasSuffix("\"") else { return labelText(text) }

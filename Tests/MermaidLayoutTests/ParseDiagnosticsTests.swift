@@ -147,6 +147,34 @@ final class ParseDiagnosticsTests: XCTestCase {
         XCTAssertTrue(notes[1].message.contains("end"), notes[1].message)
     }
 
+    /// A line folded into a label an unquoted `[` or `(` left open is noted at
+    /// the line the statement starts on: `A[one` then `B[two]` is one node
+    /// labeled `one` newline `B[two`, and a host would otherwise never learn
+    /// that `B` and its statement went missing. Mermaid reads the fold the same
+    /// way (`A[one` then `continues]` is one node too), so the note names the
+    /// line rather than changing the drawing.
+    func testAnUnquotedBracketLeftOpenIsNoted() {
+        let mangled = "flowchart TD\n  A[one\n  B[two]\n  C --> D"
+        // Lenient on purpose: mermaid rejects this chart outright.
+        guard case .flowchart(let chart)? = MermaidParser.parse(mangled) else { return XCTFail("parse failed") }
+        XCTAssertEqual(chart.nodes.map(\.label), ["one\nB[two", "C", "D"])
+        let notes = MermaidParser.diagnose(mangled)
+        XCTAssertEqual(notes.map(\.severity), [.note])
+        XCTAssertEqual(notes.map(\.line), [2])
+        XCTAssertTrue(notes.first?.message.contains("unquoted") == true, notes.first?.message ?? "")
+        XCTAssertTrue(notes.first?.message.contains("swallowed") == true, notes.first?.message ?? "")
+
+        // A label the author did mean to wrap is drawn whole, as mermaid draws
+        // it, and noted all the same: nothing in the source says which it was.
+        let wrapped = "flowchart TD\n  A(one\n  continues) --> B"
+        XCTAssertEqual(MermaidParser.diagnose(wrapped).map(\.line), [2])
+        // A quote, a `|` or `@{` reads on without a word, as before.
+        for source in ["flowchart TD\n  A[\"one\n  two\"] --> B", "flowchart TD\n  A -->|one\n  two| B",
+                       "flowchart TD\n  A@{ shape: rect\n  } --> B", "flowchart TD\n  A -- one\n  two --> B"] {
+            XCTAssertEqual(MermaidParser.diagnose(source), [], source)
+        }
+    }
+
     /// Directions the parser doesn't know fall back, and are noted.
     func testUnknownDirectionsAreNoted() {
         let notes = MermaidParser.diagnose("flowchart XY\n  A --> B\n  subgraph S\n    direction QQ\n    C\n  end")

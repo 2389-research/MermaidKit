@@ -78,6 +78,8 @@ final class MermaidParserTests: XCTestCase {
           API -- query--> DB
           API -- enqueue --> Queue
         """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(chart.edges.map { "\($0.from)->\($0.to)" },
+                       ["Client->API", "API->DB", "API->Queue"])
         XCTAssertEqual(chart.edges.map(\.label), ["request", "query", "enqueue"])
     }
 
