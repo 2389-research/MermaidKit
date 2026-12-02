@@ -148,6 +148,22 @@ struct LinuxFont {
     }
 }
 
+// MARK: - Cairo backend registration
+
+/// Registers Silica's Cairo backend before the first font lookup. Silica only
+/// registers it lazily inside `CairoRenderer` init, but a render MEASURES text
+/// — a `Silica.Font` lookup, which needs a registered backend — before it
+/// creates a context. Unregistered, `measureLine` takes its 0.6em/char
+/// fallback while the same render's draw phase uses the real faces, so a
+/// process's FIRST render laid out differently from every later render of the
+/// same source (every one-render-per-process caller — the `mermaidkit-term`
+/// CLI — hit it). `register()` is a plain assignment, so registering here is
+/// safe and idempotent alongside the `registerIfNeeded()` the first
+/// `CairoRenderer` creates later.
+private enum RegisterCairo {
+    static let once: Void = CairoBackend.register()
+}
+
 /// Process-wide cache of FontConfig-resolved faces. The `NSLock` fully guards
 /// the dictionary; the cached faces are then used concurrently by the async
 /// render path (`renderImage` runs on a detached task), each drawing into its
@@ -160,6 +176,9 @@ private final class FontCache: @unchecked Sendable {
     private var store: [String: LinuxFont] = [:]
     private let lock = NSLock()
     func font(_ name: String) -> LinuxFont? {
+        // Every render's first act is a font lookup (to measure), so this is
+        // where the backend has to be registered — see `RegisterCairo`.
+        _ = RegisterCairo.once
         lock.lock(); defer { lock.unlock() }
         if let f = store[name] { return f }
         // The size is only the em the metrics are fractions of; a draw sets its own.
