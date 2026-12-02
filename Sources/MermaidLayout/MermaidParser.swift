@@ -183,7 +183,7 @@ public enum MermaidParser {
             return parseJourney(body: Array(lines.dropFirst())).map { .journey($0) }
         }
         if header.hasPrefix("quadrantChart") {
-            return parseQuadrant(body: Array(lines.dropFirst())).map { .quadrant($0) }
+            return .quadrant(parseQuadrant(body: Array(lines.dropFirst())))
         }
         if header.hasPrefix("packet") {
             return parsePacket(body: Array(lines.dropFirst())).map { .packet($0) }

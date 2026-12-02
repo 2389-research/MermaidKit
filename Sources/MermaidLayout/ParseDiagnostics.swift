@@ -175,11 +175,21 @@ extension MermaidParser {
 
     /// A `.note` for each statement a flowchart that parses set aside, and for
     /// each statement an unquoted `[` or `(` folded the lines after it into, at
-    /// the line the statement starts on; for any other type, one for a header
-    /// whose word isn't a spelling of the type it dispatched to.
+    /// the line the statement starts on; for a pie chart, one per slice mermaid
+    /// rejects but the chart still draws around (a negative value); for any
+    /// other type, one for a header whose word isn't a spelling of the type it
+    /// dispatched to.
     private static func notesForParsedSource(_ source: String) -> [ParseDiagnostic] {
         let body = contentLines(source)
         guard let header = body.first else { return [] }
+        if header.text.hasPrefix("pie") {
+            var notes: [ParseDiagnostic] = []
+            _ = parsePie(header: header.text, body: body.dropFirst().map(\.text)) { index, reason in
+                notes.append(.init(severity: .note, line: body[index + 1].line, message: reason))
+            }
+            // The header's own note comes first: it is on the line above.
+            return (unknownHeaderNote(header.text, line: header.line).map { [$0] } ?? []) + notes
+        }
         guard header.text.hasPrefix("graph") || header.text.hasPrefix("flowchart") else {
             return unknownHeaderNote(header.text, line: header.line).map { [$0] } ?? []
         }
