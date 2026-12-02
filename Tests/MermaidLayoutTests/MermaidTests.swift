@@ -1236,4 +1236,149 @@ final class DiagramLayoutTests: XCTestCase {
         XCTAssertEqual(bare.points, [])
         XCTAssertEqual(DiagramLayoutEngine.layout(bare, measure: measure).quadrantRects.count, 4)
     }
+
+    // MARK: #136 — a sankey zero-value row is kept
+
+    /// #136: mermaid.js keeps a zero-value row — both of its nodes, plus a
+    /// link whose value is 0 (checked with tools/mermaid-oracle against
+    /// mermaid 12.2.0: `API,Queue,0` yields nodes API and Queue and a link of
+    /// value 0). MermaidKit dropped the row and its nodes silently.
+    func testSankeyZeroValueRowKeepsItsNodes() {
+        guard case .sankey(let sankey)? = MermaidParser.parse("""
+        sankey-beta
+        API,Queue,0
+        Queue,DB,40
+        """) else { return XCTFail("a zero-value row killed the parse") }
+        XCTAssertEqual(sankey.nodes, ["API", "Queue", "DB"])
+        XCTAssertEqual(sankey.links.map(\.value), [0, 40])
+        XCTAssertEqual(sankey.links.map(\.source), ["API", "Queue"])
+    }
+
+    /// The kept row is drawn as a zero-width ribbon between two real bars: the
+    /// band's top and bottom edges coincide, and its source stays in the column
+    /// left of the node it flows into (a written link makes it no sink) with a
+    /// visible bar of its own.
+    func testSankeyZeroValueLinkDrawsZeroWidthRibbon() {
+        guard case .sankey(let sankey)? = MermaidParser.parse("sankey-beta\nAPI,Queue,0\nQueue,DB,40") else {
+            return XCTFail("parse failed")
+        }
+        let layout = DiagramLayoutEngine.layout(sankey, measure: measure)
+        XCTAssertEqual(layout.nodes.map(\.label), ["API", "Queue", "DB"])
+        XCTAssertEqual(layout.links.count, 2)
+        let zero = layout.links[0]
+        XCTAssertEqual(zero.sourceTop.y, zero.sourceBottom.y, accuracy: 0.001,
+                       "a zero-value ribbon has no thickness at the source")
+        XCTAssertEqual(zero.targetTop.y, zero.targetBottom.y, accuracy: 0.001,
+                       "a zero-value ribbon has no thickness at the target")
+        XCTAssertLessThan(zero.sourceTop.x, zero.targetTop.x,
+                          "the ribbon still runs left-to-right into its target")
+        for node in layout.nodes {
+            XCTAssertGreaterThan(node.rect.height, 0, "every kept node keeps a bar")
+        }
+    }
+
+    /// A chart of nothing but zero-value rows is still a chart: the rows, their
+    /// nodes and their (zero-width) links all survive.
+    func testSankeyAllZeroValueRowsStillDraw() {
+        guard case .sankey(let sankey)? = MermaidParser.parse("sankey-beta\nA,B,0\nB,C,0") else {
+            return XCTFail("all-zero rows killed the parse")
+        }
+        XCTAssertEqual(sankey.nodes, ["A", "B", "C"])
+        XCTAssertEqual(sankey.links.map(\.value), [0, 0])
+        let layout = DiagramLayoutEngine.layout(sankey, measure: measure)
+        XCTAssertEqual(layout.nodes.count, 3)
+        XCTAssertEqual(layout.links.count, 2)
+    }
+
+    // MARK: #137 — radar reads multiple statements per line
+
+    /// #137: mermaid's radar grammar reads the body as a stream of statements,
+    /// not one per line, so `curve a{…} curve b{…}` on one line is TWO curves
+    /// (checked with tools/mermaid-oracle against mermaid 12.2.0, which returns
+    /// both). MermaidKit kept the first and dropped the rest.
+    func testRadarMultipleCurvesOnOneLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b, c
+        curve x{1, 2, 3} curve y{4, 5, 6}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.map(\.label), ["x", "y"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2, 3], [4, 5, 6]])
+    }
+
+    /// The same on one line, keyed entries and labelled curves — and flush
+    /// against each other, with no space between the brace and `curve`.
+    func testRadarMultipleKeyedCurvesOnOneLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b
+        curve x["X"]{a: 1, b: 2}curve y["Y"]{a: 3, b: 4}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.map(\.label), ["X", "Y"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2], [3, 4]])
+    }
+
+    /// Any mixture of statements may share a line: mermaid reads
+    /// `axis … curve … curve … max …` on one line as four statements.
+    func testRadarMixedStatementsOnOneLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b curve x{1, 2} curve y{3, 4} max 50
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.axes.map(\.key), ["a", "b"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2], [3, 4]])
+        XCTAssertEqual(radar.maxValue, 50)
+    }
+
+    /// `title` is the one line-scoped statement: its text runs to the end of
+    /// its line, so the words after it are title text, not an `axis` statement
+    /// (mermaid titles this chart "T axis a, b" and declares no axis there).
+    func testRadarTitleRunsToTheEndOfItsLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        title T axis a, b
+        axis a, b
+        curve x{1, 2}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.title, "T axis a, b")
+        XCTAssertEqual(radar.axes.map(\.key), ["a", "b"])
+        XCTAssertEqual(radar.curves.count, 1)
+    }
+
+    /// A statement may also span lines, since a newline is only a separator.
+    func testRadarCurveSpansLines() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b, c
+        curve x{
+          1, 2, 3
+        }
+        curve y{4, 5, 6}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2, 3], [4, 5, 6]])
+    }
+
+    func testRadarUnbalancedQuoteDoesNotSwallowTheRest() {
+        // Malformed input (an unclosed quote in a title): the statement ends
+        // at its line instead of swallowing every following line's axes and
+        // curves.
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b, c
+        title My "chart
+        curve x{1, 2, 3}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.count, 1)
+        XCTAssertEqual(radar.axes.count, 3)
+    }
+
+    func testRadarKeywordAfterTopLevelCommaStartsANewStatement() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, axis b
+        curve x{1, 2},curve y{3, 4}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.axes.map(\.label), ["a", "b"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2], [3, 4]])
+    }
 }
