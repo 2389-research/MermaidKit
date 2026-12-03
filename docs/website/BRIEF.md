@@ -1,7 +1,7 @@
 # MermaidKit — design context pack
 
 You are designing a brochure site (GitHub Pages) for MermaidKit. Everything
-in this pack was verified against the code at v2.12.0 on 2026-12-02. Cite
+in this pack was verified against the code at v2.12.1 on 2026-12-02. Cite
 facts as written; do not embellish, round up, or invent. Where a claim
 feels thin, use fewer claims — the diagrams do the impressing.
 
@@ -17,7 +17,7 @@ SVG output, VoiceOver descriptions for every diagram, themed with a single
 value. MIT license.
 
 - Repo: https://github.com/2389-research/MermaidKit
-- Latest release: v2.12.0
+- Latest release: v2.12.1
 - Site target: https://2389-research.github.io/MermaidKit/ — a static
   `index.html` placed in the repo's `docs/` folder (GitHub Pages serves
   `docs/` from `main`; reference images relatively as `images/...`)
@@ -91,7 +91,7 @@ surface (all verified names):
 
 Install:
 ```swift
-.package(url: "https://github.com/2389-research/MermaidKit.git", from: "2.12.0")
+.package(url: "https://github.com/2389-research/MermaidKit.git", from: "2.12.1")
 ```
 
 ### 3. Built to meet people where they are
@@ -179,7 +179,7 @@ theming directives (theming is `DiagramTheme`'s job).
 - Input caps mirror mermaid.js: 50,000-character sources, 500 flowchart
   edges; layouts over the 4000 pt canvas cap scale to fit instead of
   returning nil.
-- 622 tests in CI on macOS (584 on Linux), including: the geometry linter over all 30 fixtures,
+- 625 tests in CI on macOS (587 on Linux), including: the geometry linter over all 30 fixtures,
   per-fixture edge-length budgets, scene-diff edit-stability tests,
   adversarial input suite, rasterized render benchmarks, PDF export
   validation for all 30 types, alt-text determinism for all 30 types,
@@ -276,7 +276,7 @@ let pdf = MermaidRenderer.pdfData(source: source, theme: theme)
 
 Install:
 ```swift
-.package(url: "https://github.com/2389-research/MermaidKit.git", from: "2.12.0")
+.package(url: "https://github.com/2389-research/MermaidKit.git", from: "2.12.1")
 ```
 
 ## Voice (non-negotiable)
