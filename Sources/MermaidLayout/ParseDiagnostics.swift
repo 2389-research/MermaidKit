@@ -129,8 +129,12 @@ extension MermaidParser {
                           message: "source is \(source.count) characters; the cap is \(maxTextSize) (MermaidParser.maxTextSize)")]
         }
 
+        // Normalize Windows line endings once, here and in `parseWithMetadata`
+        // (#140): a trailing `\r` defeats dispatch and value parsing alike.
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
         // Locate the header: first line that isn't blank or a %% comment.
-        let rawLines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        let rawLines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
         guard let headerIndex = rawLines.firstIndex(where: { !$0.isEmpty && !$0.hasPrefix("%%") }) else {
             return [.init(severity: .error, line: nil, message: "source contains only comments/blank lines")]
@@ -139,11 +143,11 @@ extension MermaidParser {
         let headerLine = headerIndex + 1
         let headerWord = String(header.split(separator: " ").first ?? "")
 
-        if let diagram = parse(source) {
-            let notes = notesForParsedSource(source)
+        if let diagram = parse(normalized) {
+            let notes = notesForParsedSource(normalized)
             guard includeIgnoredStyling else { return notes }
             // Source order, so a host showing the lines reads them in order.
-            return (notes + ignoredStylingNotes(diagram, source: source)).sorted { ($0.line ?? 0) < ($1.line ?? 0) }
+            return (notes + ignoredStylingNotes(diagram, source: normalized)).sorted { ($0.line ?? 0) < ($1.line ?? 0) }
         }
 
         // The header was recognized but the parse still failed: either the
@@ -175,11 +179,21 @@ extension MermaidParser {
 
     /// A `.note` for each statement a flowchart that parses set aside, and for
     /// each statement an unquoted `[` or `(` folded the lines after it into, at
-    /// the line the statement starts on; for any other type, one for a header
-    /// whose word isn't a spelling of the type it dispatched to.
+    /// the line the statement starts on; for a pie chart, one per slice mermaid
+    /// rejects but the chart still draws around (a negative value); for any
+    /// other type, one for a header whose word isn't a spelling of the type it
+    /// dispatched to.
     private static func notesForParsedSource(_ source: String) -> [ParseDiagnostic] {
         let body = contentLines(source)
         guard let header = body.first else { return [] }
+        if header.text.hasPrefix("pie") {
+            var notes: [ParseDiagnostic] = []
+            _ = parsePie(header: header.text, body: body.dropFirst().map(\.text)) { index, reason in
+                notes.append(.init(severity: .note, line: body[index + 1].line, message: reason))
+            }
+            // The header's own note comes first: it is on the line above.
+            return (unknownHeaderNote(header.text, line: header.line).map { [$0] } ?? []) + notes
+        }
         guard header.text.hasPrefix("graph") || header.text.hasPrefix("flowchart") else {
             return unknownHeaderNote(header.text, line: header.line).map { [$0] } ?? []
         }

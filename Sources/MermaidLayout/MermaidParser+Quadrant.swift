@@ -4,8 +4,10 @@ extension MermaidParser {
 
     /// Parses `quadrantChart` body lines: `title`, `x-axis Low --> High`,
     /// `y-axis Low --> High`, `quadrant-1…4 Name`, and `"Label": [x, y]`
-    /// points (coordinates clamped to 0…1). Nil when no point parses.
-    static func parseQuadrant(body: [String]) -> QuadrantChart? {
+    /// points (coordinates clamped to 0…1). A chart with no points parses as
+    /// mermaid's empty grid — mermaid accepts the header alone and draws the
+    /// four quarters with their axis labels and nothing plotted.
+    static func parseQuadrant(body: [String]) -> QuadrantChart {
         var title: String?
         var xLeft: String?, xRight: String?, yBottom: String?, yTop: String?
         var quadrants: [String?] = [nil, nil, nil, nil]
@@ -40,7 +42,6 @@ extension MermaidParser {
             }
         }
 
-        guard !points.isEmpty else { return nil }
         return QuadrantChart(title: title, xAxisLeft: xLeft, xAxisRight: xRight,
                              yAxisBottom: yBottom, yAxisTop: yTop, quadrants: quadrants, points: points)
     }

@@ -1171,4 +1171,305 @@ final class DiagramLayoutTests: XCTestCase {
         XCTAssertNil(MermaidParser.parse(src))
         XCTAssertEqual(MermaidParser.diagnose(src).first?.severity, .error)
     }
+
+    // MARK: A pie chart's negative slice
+
+    /// mermaid rejects a pie with a negative slice value outright ("Negative
+    /// values are not allowed in pie charts"). Degrading to the slices it can
+    /// draw is allowed; losing one in silence isn't, so `diagnose` names the
+    /// line (#135).
+    func testPieNegativeSliceStillDrawsAndIsNoted() {
+        let source = """
+        pie showData
+          "API" : 60
+          "DB" : -20
+          "Cache" : 40
+        """
+        guard case .pie(let pie)? = MermaidParser.parse(source) else { return XCTFail("expected a pie chart") }
+        XCTAssertEqual(pie.slices.map(\.label), ["API", "Cache"])
+        XCTAssertEqual(pie.slices.map(\.value), [60, 40])
+
+        // The two slices mermaid would draw (had it accepted the chart) are
+        // what the reader sees: they renormalize over 100.
+        let layout = DiagramLayoutEngine.layout(pie, measure: measure)
+        XCTAssertEqual(layout.slices.map(\.label), ["API", "Cache"])
+        XCTAssertEqual(layout.slices[0].fraction, 0.6, accuracy: 0.001)
+
+        let notes = MermaidParser.diagnose(source)
+        XCTAssertEqual(notes.count, 1)
+        XCTAssertEqual(notes.first?.severity, .note)
+        XCTAssertEqual(notes.first?.line, 3, "the note names the row the value was written on")
+        XCTAssertTrue(notes.first?.message.contains("-20") == true)
+    }
+
+    /// The note's line is the source line, so a `title` line above the slices
+    /// (which the parser reads as the title) doesn't shift it.
+    func testPieNegativeSliceNoteKeepsItsSourceLine() {
+        let source = """
+        pie
+          title Pets
+          "Dogs" : 40
+          "Fish" : -3
+        """
+        guard case .pie(let pie)? = MermaidParser.parse(source) else { return XCTFail("expected a pie chart") }
+        XCTAssertEqual(pie.title, "Pets")
+        XCTAssertEqual(pie.slices.map(\.label), ["Dogs"])
+        XCTAssertEqual(MermaidParser.diagnose(source).first?.line, 4)
+    }
+
+    /// Nothing but negative slices is mermaid's rejection too, so the chart is
+    /// refused — with an error, not a chart drawn empty.
+    func testPieWithOnlyNegativeSlicesIsRefused() {
+        let source = "pie\n  \"A\" : -5"
+        XCTAssertNil(MermaidParser.parse(source))
+        XCTAssertEqual(MermaidParser.diagnose(source).first?.severity, .error)
+    }
+
+    // MARK: Quadrant charts at the origin
+
+    /// mermaid's point values are `/^(?:(1)|(0(.\d+)?))/` — `0` is one of them —
+    /// and its scale maps the domain 0…1 with no clamp, so a point at the
+    /// origin lands on the plot's bottom-left corner, where the axes cross
+    /// (#139).
+    func testQuadrantOriginPointLandsOnTheAxisCrossing() {
+        guard case .quadrant(let chart)? = MermaidParser.parse("""
+        quadrantChart
+          x-axis Low --> High
+          y-axis Low --> High
+          "Mid": [0.5, 0.5]
+          "Origin": [0, 0]
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(chart.points.map(\.label), ["Mid", "Origin"])
+        XCTAssertEqual(chart.points[1].x, 0)
+        XCTAssertEqual(chart.points[1].y, 0)
+
+        let layout = DiagramLayoutEngine.layout(chart, measure: measure)
+        let origin = layout.points.first { $0.label == "Origin" }!
+        XCTAssertEqual(origin.position.x, layout.plotRect.minX, accuracy: 0.001, "x = 0 is the left edge")
+        XCTAssertEqual(origin.position.y, layout.plotRect.maxY, accuracy: 0.001, "y = 0 is the bottom edge")
+        // 0.5, 0.5 is the middle: the crossing of the two quadrant lines.
+        let mid = layout.points.first { $0.label == "Mid" }!
+        XCTAssertEqual(mid.position.x, layout.plotRect.midX, accuracy: 0.001)
+        XCTAssertEqual(mid.position.y, layout.plotRect.midY, accuracy: 0.001)
+    }
+
+    /// mermaid's grammar accepts a `quadrantChart` with nothing plotted — the
+    /// header alone, or axes and quadrant names and no points — and renders
+    /// the empty grid: four quarters with their names and axis-end labels, and
+    /// no dots. MermaidKit refused the chart outright, which sent the host to
+    /// the source (#139).
+    func testQuadrantWithNoPointsDrawsTheEmptyGrid() {
+        let source = """
+        quadrantChart
+          x-axis Low --> High
+          y-axis Low --> High
+          quadrant-1 Grow
+          quadrant-3 Cut
+        """
+        guard case .quadrant(let chart)? = MermaidParser.parse(source) else {
+            return XCTFail("an empty grid should parse")
+        }
+        XCTAssertEqual(chart.points, [])
+        XCTAssertEqual(chart.quadrants[0], "Grow")
+        // mermaid draws it without a word, and so does `diagnose`.
+        XCTAssertEqual(MermaidParser.diagnose(source), [])
+
+        let layout = DiagramLayoutEngine.layout(chart, measure: measure)
+        XCTAssertTrue(layout.points.isEmpty)
+        XCTAssertEqual(layout.quadrantRects.count, 4)
+        XCTAssertEqual(layout.quadrantLabels.map(\.text), ["Grow", "Cut"])
+        XCTAssertEqual(layout.xAxisLabels.map(\.text), ["Low", "High"])
+        XCTAssertEqual(layout.yAxisLabels.map(\.text), ["Low", "High"])
+        XCTAssertGreaterThan(layout.size.width, 0)
+        XCTAssertGreaterThan(layout.size.height, 0)
+
+        // The header alone is a chart in mermaid too: the bare grid.
+        guard case .quadrant(let bare)? = MermaidParser.parse("quadrantChart") else {
+            return XCTFail("a bare header should parse")
+        }
+        XCTAssertEqual(bare.points, [])
+        XCTAssertEqual(DiagramLayoutEngine.layout(bare, measure: measure).quadrantRects.count, 4)
+    }
+
+    // MARK: #136 — a sankey zero-value row is kept
+
+    /// #136: mermaid.js keeps a zero-value row — both of its nodes, plus a
+    /// link whose value is 0 (checked with tools/mermaid-oracle against
+    /// mermaid 12.2.0: `API,Queue,0` yields nodes API and Queue and a link of
+    /// value 0). MermaidKit dropped the row and its nodes silently.
+    func testSankeyZeroValueRowKeepsItsNodes() {
+        guard case .sankey(let sankey)? = MermaidParser.parse("""
+        sankey-beta
+        API,Queue,0
+        Queue,DB,40
+        """) else { return XCTFail("a zero-value row killed the parse") }
+        XCTAssertEqual(sankey.nodes, ["API", "Queue", "DB"])
+        XCTAssertEqual(sankey.links.map(\.value), [0, 40])
+        XCTAssertEqual(sankey.links.map(\.source), ["API", "Queue"])
+    }
+
+    /// The kept row is drawn as a zero-width ribbon between two real bars: the
+    /// band's top and bottom edges coincide, and its source stays in the column
+    /// left of the node it flows into (a written link makes it no sink) with a
+    /// visible bar of its own.
+    func testSankeyZeroValueLinkDrawsZeroWidthRibbon() {
+        guard case .sankey(let sankey)? = MermaidParser.parse("sankey-beta\nAPI,Queue,0\nQueue,DB,40") else {
+            return XCTFail("parse failed")
+        }
+        let layout = DiagramLayoutEngine.layout(sankey, measure: measure)
+        XCTAssertEqual(layout.nodes.map(\.label), ["API", "Queue", "DB"])
+        XCTAssertEqual(layout.links.count, 2)
+        let zero = layout.links[0]
+        XCTAssertEqual(zero.sourceTop.y, zero.sourceBottom.y, accuracy: 0.001,
+                       "a zero-value ribbon has no thickness at the source")
+        XCTAssertEqual(zero.targetTop.y, zero.targetBottom.y, accuracy: 0.001,
+                       "a zero-value ribbon has no thickness at the target")
+        XCTAssertLessThan(zero.sourceTop.x, zero.targetTop.x,
+                          "the ribbon still runs left-to-right into its target")
+        for node in layout.nodes {
+            XCTAssertGreaterThan(node.rect.height, 0, "every kept node keeps a bar")
+        }
+    }
+
+    /// A chart of nothing but zero-value rows is still a chart: the rows, their
+    /// nodes and their (zero-width) links all survive.
+    func testSankeyAllZeroValueRowsStillDraw() {
+        guard case .sankey(let sankey)? = MermaidParser.parse("sankey-beta\nA,B,0\nB,C,0") else {
+            return XCTFail("all-zero rows killed the parse")
+        }
+        XCTAssertEqual(sankey.nodes, ["A", "B", "C"])
+        XCTAssertEqual(sankey.links.map(\.value), [0, 0])
+        let layout = DiagramLayoutEngine.layout(sankey, measure: measure)
+        XCTAssertEqual(layout.nodes.count, 3)
+        XCTAssertEqual(layout.links.count, 2)
+    }
+
+    // MARK: #137 — radar reads multiple statements per line
+
+    /// #137: mermaid's radar grammar reads the body as a stream of statements,
+    /// not one per line, so `curve a{…} curve b{…}` on one line is TWO curves
+    /// (checked with tools/mermaid-oracle against mermaid 12.2.0, which returns
+    /// both). MermaidKit kept the first and dropped the rest.
+    func testRadarMultipleCurvesOnOneLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b, c
+        curve x{1, 2, 3} curve y{4, 5, 6}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.map(\.label), ["x", "y"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2, 3], [4, 5, 6]])
+    }
+
+    /// The same on one line, keyed entries and labelled curves — and flush
+    /// against each other, with no space between the brace and `curve`.
+    func testRadarMultipleKeyedCurvesOnOneLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b
+        curve x["X"]{a: 1, b: 2}curve y["Y"]{a: 3, b: 4}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.map(\.label), ["X", "Y"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2], [3, 4]])
+    }
+
+    /// Any mixture of statements may share a line: mermaid reads
+    /// `axis … curve … curve … max …` on one line as four statements.
+    func testRadarMixedStatementsOnOneLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b curve x{1, 2} curve y{3, 4} max 50
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.axes.map(\.key), ["a", "b"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2], [3, 4]])
+        XCTAssertEqual(radar.maxValue, 50)
+    }
+
+    /// `title` is the one line-scoped statement: its text runs to the end of
+    /// its line, so the words after it are title text, not an `axis` statement
+    /// (mermaid titles this chart "T axis a, b" and declares no axis there).
+    func testRadarTitleRunsToTheEndOfItsLine() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        title T axis a, b
+        axis a, b
+        curve x{1, 2}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.title, "T axis a, b")
+        XCTAssertEqual(radar.axes.map(\.key), ["a", "b"])
+        XCTAssertEqual(radar.curves.count, 1)
+    }
+
+    /// A statement may also span lines, since a newline is only a separator.
+    func testRadarCurveSpansLines() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b, c
+        curve x{
+          1, 2, 3
+        }
+        curve y{4, 5, 6}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2, 3], [4, 5, 6]])
+    }
+
+    func testRadarUnbalancedQuoteDoesNotSwallowTheRest() {
+        // Malformed input (an unclosed quote in a title): the statement ends
+        // at its line instead of swallowing every following line's axes and
+        // curves.
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, b, c
+        title My "chart
+        curve x{1, 2, 3}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.curves.count, 1)
+        XCTAssertEqual(radar.axes.count, 3)
+    }
+
+    func testRadarKeywordAfterTopLevelCommaStartsANewStatement() {
+        guard case .radar(let radar)? = MermaidParser.parse("""
+        radar-beta
+        axis a, axis b
+        curve x{1, 2},curve y{3, 4}
+        """) else { return XCTFail("parse failed") }
+        XCTAssertEqual(radar.axes.map(\.label), ["a", "b"])
+        XCTAssertEqual(radar.curves.map(\.values), [[1, 2], [3, 4]])
+    }
+
+    // MARK: #140 — CRLF sources parse like LF sources
+
+    /// Windows line endings parse identically: `parseBody` splits on `\n`
+    /// and trims `.whitespaces` (which excludes CR), so without normalization
+    /// every line kept a trailing `\r` — headers stopped dispatching and
+    /// `Double("5\r")` was nil (#140).
+    func testCRLFSourceParsesLikeLF() {
+        let lf = "flowchart LR\n  A --> B\n"
+        let crlf = "flowchart LR\r\n  A --> B\r\n"
+        guard case .flowchart(let lfChart)? = MermaidParser.parse(lf),
+              case .flowchart(let crlfChart)? = MermaidParser.parse(crlf) else {
+            return XCTFail("both line endings should parse")
+        }
+        XCTAssertEqual(lfChart.nodes.count, crlfChart.nodes.count)
+        XCTAssertEqual(lfChart.edges.count, crlfChart.edges.count)
+
+        // The value-losing forms: a trailing CR defeated the value parse.
+        let pieLF = "pie\n  \"A\": 5\n"
+        let pieCRLF = "pie\r\n  \"A\": 5\r\n"
+        guard case .pie(let p)? = MermaidParser.parse(pieCRLF) else {
+            return XCTFail("CRLF pie should parse")
+        }
+        XCTAssertEqual(p.slices.first?.value, 5)
+        guard case .pie(let lfPie)? = MermaidParser.parse(pieLF) else {
+            return XCTFail("LF pie should parse")
+        }
+        XCTAssertEqual(p.slices.map(\.label), lfPie.slices.map(\.label))
+        XCTAssertEqual(p.slices.map(\.value), lfPie.slices.map(\.value))
+
+        // Lone CR (classic Mac) normalizes too.
+        let cr = "pie\r  \"A\": 5\r"
+        XCTAssertNotNil(MermaidParser.parse(cr))
+
+        // The diagnose path sees the same normalization.
+        XCTAssertEqual(MermaidParser.diagnose(crlf), [])
+    }
 }

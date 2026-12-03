@@ -1,5 +1,46 @@
 # Changelog
 
+## 2.12.0 — Coverage: the small silent losses
+
+Five long-standing parser gaps closed — each verified against mermaid.js's
+own parser (the oracle) before implementing, several with a twist. Plus a
+cross-cutting line-endings fix. No rendering behavior changes on Apple; the
+conformance signature is unchanged.
+
+### Fixed
+
+- **pie: a negative-value slice is noted, not silently dropped (#135).**
+  mermaid rejects negative pie values outright, so MermaidKit keeps drawing
+  the rest and `diagnose` now emits a `.note` naming the line (all-negative
+  charts still refuse, like mermaid).
+- **sankey-beta: a zero-value row keeps its nodes and draws a zero-width
+  link (#136).** mermaid keeps the row whole; MermaidKit now does too (the
+  layout's sink rule no longer mis-places a zero-value source).
+- **radar-beta: multiple curves per line parse (#137).** Mermaid's radar
+  grammar is langium-based — a newline is only a separator — so
+  `curve x{1,2,3} curve y{4,5,6}` reads as two curves. The body is now read
+  as a statement stream; an unbalanced quote ends at its line and a keyword
+  after a top-level comma starts a new statement, both matching mermaid's
+  lexer.
+- **treemap-beta: a quoted label keeps its own `:::` (#138).** The reported
+  unquoted-colon truncation was already fixed on main (the audit row was
+  stale — this release locks that rule with tests); the real loss found
+  while probing was `"A:::B": 5` being stripped as a class binding, losing
+  both the text and the value. Fixed: `:::` binds only outside the first
+  quoted segment.
+- **quadrantChart: an empty chart draws the bare grid (#139).** The origin
+  point was never broken (premise verified against the oracle); the real gap
+  was zero-point charts being rejected. Now `quadrantChart` with no points
+  parses and draws the 2×2 grid, exactly like mermaid.
+- **CRLF sources parse like LF (#140).** Windows line endings defeated
+  header dispatch and value parsing on every type; line endings are now
+  normalized once in `parseWithMetadata` and `diagnose`.
+
+### Tests
+
+- macOS package tests: 622 (0 failures, 4 env-gated skips); Linux: 584
+  (2 skipped). 541 layout, 65 render, 16 MermaidKitC.
+
 ## 2.11.1 — The parser tells you what it set aside
 
 Two diagnostics upgrades and a Linux-backend port; no rendering behavior
