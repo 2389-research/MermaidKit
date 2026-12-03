@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.12.1 — Treemap labels keep their own `:::`
+
+A patch that carries the treemap fix that missed the v2.12.0 train (PR #141
+was left open while the release went out around it — recovered and merged
+now, so v2.12.1 exists to ship it honestly).
+
+### Fixed
+
+- **treemap-beta: `"A:::B": 5` keeps its text AND its value (#138).** A
+  `:::` inside a quoted label was stripped as a class binding, losing both;
+  `:::` now binds only outside the first quoted segment (`"E": 3:::hot`
+  still strips correctly). The last-colon value rule is locked with tests
+  (the audit row had been stale — already fixed on main).
+
+### Tests
+
+- macOS package tests: 625 (0 failures, 4 env-gated skips).
+
 ## 2.12.0 — Coverage: the small silent losses
 
 Five long-standing parser gaps closed — each verified against mermaid.js's
