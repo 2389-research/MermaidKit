@@ -20,11 +20,11 @@ conformance signature is unchanged.
   now share one internal pass, so a snapshot parses its chart once.
 - **Flowchart tails are withheld, not failed (#152).** A source that ends inside
   a statement the flowchart lexer can see has no boundary (`A -->`, `A -.->`,
-  `A -->|label|`, `A["Ti`, `A -- text`) comes back `.prefix`: `diagram` is the
-  parse of everything before the tail, and `pending` carries the tail's exact
-  text, 1-based line and UTF-8 offset as a suffix of the unmodified input. No
-  closing syntax is invented, and no other dialect claims a tail — an
-  unsupported recovery is not proof of completeness.
+  `A ~~~`, `A -->|label|`, `A["Ti`, `A -- text`) comes back `.prefix`:
+  `diagram` is the parse of everything before the tail, and `pending` carries
+  the tail's exact text, 1-based line and UTF-8 offset as a suffix of the
+  unmodified input. No closing syntax is invented, and no other dialect claims
+  a tail — an unsupported recovery is not proof of completeness.
 - **`MermaidRenderer.renderImage(diagram:theme:spacing:metadata:)` (#150).** The
   async twin of the model path: render an already-parsed diagram off the calling
   thread, carrying the front-matter `title:` (drawn as the caption band) and the
@@ -39,11 +39,14 @@ conformance signature is unchanged.
   source buffer, the frame on screen and the ticket that decides what may
   replace it. Ask per snapshot (no debounce interval is required or provided),
   draw a candidate with its metadata, keep the frame you have when the verdict
-  is `.unsafe` or when a newer ask superseded that render, and on stream end
-  analyse the exact full input so its diagnostics are reported even while an
-  older image remains visible. Notes vs errors, the flowchart-only recovery
-  limits, original line numbers and the absence of incremental layout
-  guarantees are spelled out; the second path (`parseWithMetadata` →
+  is `.unsafe` or when a newer ask superseded that render, set and clear the
+  typing status from `pending` on every snapshot, and report every snapshot's
+  diagnostics — `.unsafe` included, so a kept frame says why. On stream end,
+  report `MermaidParser.diagnose` of the exact full input, since a `.prefix`
+  snapshot's diagnostics cover only the part it drew, even while an older image
+  remains visible. Notes vs errors, the flowchart-only recovery limits,
+  original line numbers and the absence of incremental layout guarantees are
+  spelled out; the second path (`parseWithMetadata` →
   `renderImage(diagram:…)`, no preview) is shown alongside it.
 - **Compiled example:** `Sources/preview-recipe/main.swift` (`swift run
   preview-recipe`) is the recipe as a running host — chunked stream, ticket
@@ -62,16 +65,16 @@ new `MermaidDiagram` case, so no consumer's exhaustive switch changes.
 
 ### Tests
 
-- macOS package tests passed, including
-  `StreamingPreviewRecipeTests` (the recipe's four host rules against the real
+- macOS package tests: 715, 0 failures (4 env-gated skips), including
+  `StreamingPreviewRecipeTests` (the recipe's five host rules against the real
   APIs) and the snapshot suites from #151–#153.
 - `swift run preview-recipe` on Apple silicon: 5-chunk stream
   (`.complete`, `.complete`, `.prefix`, `.complete`, `.unsafe`) — the `.prefix`
   snapshot drew the `A --> B` prefix and the `.unsafe` paste kept frame #4 —
-  then stream-end diagnostics `line 1: unknown diagram type 'flowchar' — did you
-  mean 'flowchart'?` against the still-visible older frame, a late completion
-  dropped as superseded, the skip-the-preview path rendering 328×94pt with its
-  caption, and a `@@@` line reported as a `.note` at line 3.
+  then the stream-end `diagnose` names `line 1: unknown diagram type 'flowchar'
+  — did you mean 'flowchart'?` against the still-visible older frame, a late
+  completion dropped as superseded, the skip-the-preview path rendering 328×94pt
+  with its caption, and a `@@@` line reported as a `.note` at line 3.
 - **Linux not run on the machine that wrote this entry** (no Docker
   available), so no Linux figure is claimed: the `linux` CI job
   (`swift build`/`swift test --traits LinuxRaster`, plus the Silica-free

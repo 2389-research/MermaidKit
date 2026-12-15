@@ -17,7 +17,7 @@ SVG output, VoiceOver descriptions for every diagram, themed with a single
 value. MIT license.
 
 - Repo: https://github.com/2389-research/MermaidKit
-- Latest release: v2.12.1
+- Latest release: v2.13.0
 - Site target: https://2389-research.github.io/MermaidKit/ — a static
   `index.html` placed in the repo's `docs/` folder (GitHub Pages serves
   `docs/` from `main`; reference images relatively as `images/...`)
@@ -91,7 +91,7 @@ surface (all verified names):
 
 Install:
 ```swift
-.package(url: "https://github.com/2389-research/MermaidKit.git", from: "2.12.1")
+.package(url: "https://github.com/2389-research/MermaidKit.git", from: "2.13.0")
 ```
 
 ### 3. Built to meet people where they are
@@ -276,7 +276,7 @@ let pdf = MermaidRenderer.pdfData(source: source, theme: theme)
 
 Install:
 ```swift
-.package(url: "https://github.com/2389-research/MermaidKit.git", from: "2.12.1")
+.package(url: "https://github.com/2389-research/MermaidKit.git", from: "2.13.0")
 ```
 
 ## Voice (non-negotiable)
