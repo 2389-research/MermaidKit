@@ -93,7 +93,7 @@ extension MermaidParser {
     /// `parseBody` matches a prefix on purpose — the body usually still draws —
     /// so a host that only parses never loses the diagram, and this is how
     /// `diagnose` tells it the type was a guess.
-    private static func unknownHeaderNote(_ header: String, line: Int) -> ParseDiagnostic? {
+    static func unknownHeaderNote(_ header: String, line: Int) -> ParseDiagnostic? {
         let word = String(header.split(whereSeparator: \.isWhitespace).first ?? "")
         guard let type = headerWords.first(where: { word.hasPrefix($0.prefix) }),
               !type.words.contains(word) else { return nil }
@@ -129,10 +129,24 @@ extension MermaidParser {
                           message: "source is \(source.count) characters; the cap is \(maxTextSize) (MermaidParser.maxTextSize)")]
         }
 
-        // Normalize Windows line endings once, here and in `parseWithMetadata`
-        // (#140): a trailing `\r` defeats dispatch and value parsing alike.
-        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        // One pass: the notes come from the parse that drew (or failed to draw)
+        // the diagram, so a source that parses is never parsed twice.
+        let normalized = normalizedLineEndings(source)
+        let analysis = sourceAnalysis(normalized)
+        guard let diagram = analysis.diagram else {
+            return rejection(in: normalized, edgesOverCap: analysis.edgesOverCap)
+        }
+        guard includeIgnoredStyling else { return analysis.notes }
+        // Source order, so a host showing the lines reads them in order.
+        return (analysis.notes + ignoredStylingNotes(diagram, source: normalized)).sorted { ($0.line ?? 0) < ($1.line ?? 0) }
+    }
+
+    /// Why a source that parses to nothing can't draw anything: the flowchart
+    /// edge cap, a recognized header whose body produced no usable content, or
+    /// an unknown header (with a did-you-mean for a near miss). Shared by
+    /// `diagnose` and `analyzePreview`, which both report a rejected snapshot
+    /// in the same words.
+    static func rejection(in normalized: String, edgesOverCap: Int?) -> [ParseDiagnostic] {
         // Locate the header: first line that isn't blank or a %% comment.
         let rawLines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -143,27 +157,14 @@ extension MermaidParser {
         let headerLine = headerIndex + 1
         let headerWord = String(header.split(separator: " ").first ?? "")
 
-        if let diagram = parse(normalized) {
-            let notes = notesForParsedSource(normalized)
-            guard includeIgnoredStyling else { return notes }
-            // Source order, so a host showing the lines reads them in order.
-            return (notes + ignoredStylingNotes(diagram, source: normalized)).sorted { ($0.line ?? 0) < ($1.line ?? 0) }
+        // A flowchart past the edge cap drew a chart; nothing draws it in full.
+        if let edgesOverCap {
+            return [.init(severity: .error, line: nil,
+                          message: "flowchart has \(edgesOverCap) edges; the cap is \(maxEdges) (MermaidParser.maxEdges)")]
         }
-
-        // The header was recognized but the parse still failed: either the
-        // flowchart edge cap, or a body the type parser couldn't use.
+        // The header was recognized but the parse still failed: a body the
+        // type parser couldn't use.
         if knownHeaders.contains(where: { header.hasPrefix(commonPrefixKey($0)) }) {
-            if header.hasPrefix("graph") || header.hasPrefix("flowchart") {
-                // Distinguish the edge cap from an empty/broken body.
-                let statements = joinedFlowchartLines(rawLines.filter { !$0.isEmpty && !$0.hasPrefix("%%") })
-                    .flatMap { flowchartStatements($0.text) }
-                if let first = statements.first,
-                   let chart = parseFlowchart(header: first, body: Array(statements.dropFirst())),
-                   chart.edges.count > maxEdges {
-                    return [.init(severity: .error, line: nil,
-                                  message: "flowchart has \(chart.edges.count) edges; the cap is \(maxEdges) (MermaidParser.maxEdges)")]
-                }
-            }
             return [.init(severity: .error, line: headerLine,
                           message: "recognized '\(headerWord)' but the body produced no usable content — check the type's core syntax")]
         }
@@ -175,61 +176,6 @@ extension MermaidParser {
         }
         return [.init(severity: .error, line: headerLine,
                       message: "unknown diagram type '\(headerWord)'")]
-    }
-
-    /// A `.note` for each statement a flowchart that parses set aside, and for
-    /// each statement an unquoted `[` or `(` folded the lines after it into, at
-    /// the line the statement starts on; for a pie chart, one per slice mermaid
-    /// rejects but the chart still draws around (a negative value); for any
-    /// other type, one for a header whose word isn't a spelling of the type it
-    /// dispatched to.
-    private static func notesForParsedSource(_ source: String) -> [ParseDiagnostic] {
-        let body = contentLines(source)
-        guard let header = body.first else { return [] }
-        if header.text.hasPrefix("pie") {
-            var notes: [ParseDiagnostic] = []
-            _ = parsePie(header: header.text, body: body.dropFirst().map(\.text)) { index, reason in
-                notes.append(.init(severity: .note, line: body[index + 1].line, message: reason))
-            }
-            // The header's own note comes first: it is on the line above.
-            return (unknownHeaderNote(header.text, line: header.line).map { [$0] } ?? []) + notes
-        }
-        guard header.text.hasPrefix("graph") || header.text.hasPrefix("flowchart") else {
-            return unknownHeaderNote(header.text, line: header.line).map { [$0] } ?? []
-        }
-
-        // Each statement, with the line it starts on and whether an unquoted
-        // opener folded the lines after it into its label.
-        let statements: [(text: String, line: Int, foldedUnquoted: Bool)] =
-            joinedFlowchartLines(body.map(\.text)).flatMap { statement in
-                flowchartStatements(statement.text).enumerated().map { offset, text in
-                    (text: text, line: body[statement.line].line,
-                     foldedUnquoted: offset == 0 && statement.foldedUnquoted)
-                }
-            }
-        guard let first = statements.first else { return [] }
-
-        // Each note with the statement it's about, so they come back in source
-        // order.
-        var notes: [(order: Int, note: ParseDiagnostic)] = []
-        // An unquoted `[` or `(` left open reads the next line as its label, as
-        // mermaid does (`A[one` then `continues]` is one node). An author who
-        // meant two statements can't tell from the diagram — one node whose
-        // label swallowed the next line, `one` newline `B[two` — so the line is
-        // named and they can look.
-        for (index, statement) in statements.enumerated() where statement.foldedUnquoted {
-            notes.append((index, .init(
-                severity: .note, line: statement.line,
-                message: "an unquoted '[' or '(' was left open, so the next line was read as text; check nothing was swallowed")))
-        }
-        let chart = parseFlowchart(header: first.text, body: statements.dropFirst().map(\.text)) { index, reason in
-            notes.append((index, .init(severity: .note, line: statements[index + 1].line, message: reason)))
-        }
-        if let chart, chart.nodes.isEmpty, chart.subgraphs.isEmpty {
-            notes.append((Int.max, .init(severity: .note, line: first.line,
-                                         message: "the flowchart has no nodes, so there's nothing to draw; it renders empty")))
-        }
-        return notes.sorted { $0.order < $1.order }.map(\.note)
     }
 
     /// The source's body lines as the parsers see them — front matter and the

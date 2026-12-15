@@ -92,6 +92,17 @@ let package = Package(
             name: "mermaidkit-term",
             dependencies: ["MermaidLayout", "MermaidRender"],
             path: "Sources/mermaidkit-term"),
+        // The streaming preview recipe from issue #154 as a COMPILED example: a
+        // host buffers source, asks `analyzePreview` for a candidate, rasterizes
+        // it off-thread with its metadata, keeps the frame it has when nothing
+        // newer is safe, and ignores a completion a newer snapshot superseded.
+        // Like `mermaidkit-term` it is NOT a package product (no consumer
+        // resolves or builds it), and its raster use is `#if`-guarded so it also
+        // builds on Linux with the `LinuxRaster` trait off — analysis only.
+        .executableTarget(
+            name: "preview-recipe",
+            dependencies: ["MermaidLayout", "MermaidRender"],
+            path: "Sources/preview-recipe"),
         // The C ABI (`@_cdecl`, `mmk_` prefix) that Android's JNI layer calls:
         // parse → RenderScene.from(diagram, theme:, measure:) → deterministic
         // JSON, plus narration for accessibility. Pure Swift on MermaidLayout,

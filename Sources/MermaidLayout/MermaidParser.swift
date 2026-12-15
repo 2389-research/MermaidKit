@@ -114,6 +114,13 @@ public enum MermaidParser {
     public static let maxTextSize = 50_000
     public static let maxEdges = 500
 
+    #if DEBUG
+    /// Test instrumentation: called once for every chart a flowchart or pie
+    /// parse reads, so a test can count what one analysis costs (a count, never
+    /// a wall clock). Compiled out — and nil — outside debug builds.
+    nonisolated(unsafe) static var chartParseHook: (() -> Void)?
+    #endif
+
     /// Parses any of the 30 supported diagram types; nil for an unknown
     /// dialect, unparseable input, or a source past `maxTextSize`/`maxEdges`
     /// (the caller falls back to styled source).
@@ -130,131 +137,252 @@ public enum MermaidParser {
         _ source: String
     ) -> (diagram: MermaidDiagram, metadata: DiagramMetadata)? {
         guard source.count <= maxTextSize else { return nil }
-        // Normalize Windows line endings before anything reads lines: CRLF
-        // sources (`\r\n`) split on `\n` and every line keeps a trailing
-        // `\r` — headers stop matching dispatch, `Double("5\r")` is nil, and
-        // whole diagrams reject (#140). Stripping the CR up front fixes
-        // every dialect at once; GitLogParser/DippinParser keep their own
-        // local guards for their own entry points.
-        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        // YAML front-matter (`---\ntitle: ...\n---`) precedes the header in
-        // doc examples; without stripping it, `---` became the header and
-        // every config-bearing example fell back to styled source. The same
-        // pass removes `accTitle:`/`accDescr:` statements so no dialect ever
-        // sees them as content (they read back via the returned metadata).
-        let (body, metadata) = stripMetadata(from: normalized)
-        guard let diagram = parseBody(body) else { return nil }
-        return (diagram, metadata)
+        let analysis = sourceAnalysis(normalizedLineEndings(source))
+        guard let diagram = analysis.diagram else { return nil }
+        return (diagram, analysis.metadata)
     }
 
-    /// Dispatches an already-metadata-stripped body to the per-dialect parsers.
-    private static func parseBody(_ source: String) -> MermaidDiagram? {
-        let lines = source
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
-        guard let header = lines.first else { return nil }
+    /// Windows line endings normalized to `\n` before anything reads lines: a
+    /// CRLF source split on `\n` leaves a trailing `\r` on every line —
+    /// headers stop matching dispatch, `Double("5\r")` is nil, and whole
+    /// diagrams reject (#140). `\r\n`, a lone `\r` and `\n` each count as one
+    /// break, so a line number still points at the line the author sees.
+    /// GitLogParser/DippinParser keep their own local guards for their own
+    /// entry points.
+    static func normalizedLineEndings(_ source: String) -> String {
+        source.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+    }
 
-        if header.hasPrefix("graph") || header.hasPrefix("flowchart") {
-            let statements = joinedFlowchartLines(lines).flatMap { flowchartStatements($0.text) }
-            guard let first = statements.first else { return nil }
-            return parseFlowchart(header: first, body: Array(statements.dropFirst()))
-                .flatMap { $0.edges.count <= maxEdges ? .flowchart($0) : nil }
+    /// One pass over a normalized source: the diagram it parses to (nil when it
+    /// parses to nothing), the metadata the same pass stripped, the notes
+    /// `diagnose` repeats from that parse, and the content lines it read.
+    /// `parseWithMetadata`, `diagnose` and `analyzePreview` are all views of
+    /// this, so each call scans the source once and parses it once — none of
+    /// them explains itself with a second parse. `diagnose` and
+    /// `analyzePreview` word what a source that parses to nothing means; this
+    /// only says it does.
+    struct SourceAnalysis {
+        var diagram: MermaidDiagram?
+        var metadata: DiagramMetadata
+        var notes: [ParseDiagnostic]
+        /// The flowchart's edge count, when tripping `maxEdges` is what kept
+        /// `diagram` nil.
+        var edgesOverCap: Int?
+        /// The body's statement lines — blank lines and `%%` comments dropped,
+        /// each trimmed — with the 1-based line each has in the source and the
+        /// character offset of its first non-whitespace character, so a
+        /// statement can be pointed at in the source as written (a preview's
+        /// `Pending` tail is an exact suffix of it).
+        var content: [(text: String, line: Int, offset: Int)]
+    }
+
+    static func sourceAnalysis(_ source: String) -> SourceAnalysis {
+        // YAML front-matter (`---\ntitle: ...\n---`) precedes the header in doc
+        // examples; without stripping it, `---` became the header and every
+        // config-bearing example fell back to styled source. The same pass
+        // removes `accTitle:`/`accDescr:` statements so no dialect ever sees
+        // them as content (they read back via the returned metadata).
+        let (lines, metadata) = strippingMetadata(from: source)
+        // Where each source line starts, in characters: `strippingMetadata`
+        // keeps a body line's own number, so this turns that number and the
+        // line's leading whitespace into an offset into `source`.
+        var lineStarts: [Int] = []
+        var lineStart = 0
+        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            lineStarts.append(lineStart)
+            lineStart += line.count + 1
         }
-        if header.hasPrefix("sequenceDiagram") {
-            return parseSequence(body: Array(lines.dropFirst())).map { .sequence($0) }
+        // A body line keeps the number it has in the source, so a note about it
+        // points at the line the author sees, front matter and blank lines and
+        // all.
+        let content = lines
+            .map { line -> (text: String, line: Int, offset: Int) in
+                let written = line.text
+                let text = String(written).trimmingCharacters(in: .whitespaces)
+                // Only the leading whitespace is trimmed off the front, so the
+                // offset that is left points at `text`'s first character.
+                let lead = written.prefix {
+                    $0.unicodeScalars.allSatisfy(CharacterSet.whitespaces.contains)
+                }.count
+                return (text: text, line: line.line,
+                        offset: lineStarts[line.line - 1] + lead)
+            }
+            .filter { !$0.text.isEmpty && !$0.text.hasPrefix("%%") }
+        // The stripped body whole, which the indentation-significant types
+        // (mindmap, kanban, treeView, ishikawa, treemap) re-read.
+        let body = lines.map(\.text).joined(separator: "\n")
+        let parsed = parseBody(body, content)
+        return SourceAnalysis(diagram: parsed.diagram, metadata: metadata,
+                              notes: parsed.notes, edgesOverCap: parsed.edgesOverCap,
+                              content: content)
+    }
+
+    /// What one parse of a metadata-stripped body found: the diagram (nil when
+    /// it parses to nothing), the notes `diagnose` repeats from that same parse
+    /// — statements it set aside, a chart with nothing to draw, a pie's
+    /// rejected slices, a header that only begins with a type's name — and the
+    /// edge count when a flowchart tripped `maxEdges`.
+    struct BodyParse {
+        var diagram: MermaidDiagram?
+        var notes: [ParseDiagnostic] = []
+        var edgesOverCap: Int?
+    }
+
+    /// Dispatches a metadata-stripped body to the per-dialect parsers. `content`
+    /// is its statement lines with the 1-based line each has in the source;
+    /// `source` is the stripped body whole, for the types that re-read it.
+    private static func parseBody(
+        _ source: String, _ content: [(text: String, line: Int, offset: Int)]
+    ) -> BodyParse {
+        let lines = content.map(\.text)
+        guard let header = content.first else { return BodyParse() }
+        // A header whose first word only begins with a type's name still draws
+        // as that type — the dispatch below matches a prefix on purpose, since
+        // the body usually still parses — so a note says the type was a guess.
+        // Flowchart and pie word their own headers, in their own parsers.
+        let headerNotes = unknownHeaderNote(header.text, line: header.line).map { [$0] } ?? []
+        /// Every other type's result: its diagram, with the header note beside it.
+        func done(_ diagram: MermaidDiagram?) -> BodyParse {
+            BodyParse(diagram: diagram, notes: diagram == nil ? [] : headerNotes)
         }
-        if header.hasPrefix("pie") {
-            return parsePie(header: header, body: Array(lines.dropFirst())).map { .pie($0) }
+
+        if header.text.hasPrefix("graph") || header.text.hasPrefix("flowchart") {
+            // Each statement (`;` splits one line into several), with the line
+            // it starts on and whether an unquoted opener folded the lines
+            // after it into its label.
+            let statements: [(text: String, line: Int, foldedUnquoted: Bool)] =
+                joinedFlowchartLines(lines).flatMap { statement in
+                    flowchartStatements(statement.text).enumerated().map { offset, text in
+                        (text: text, line: content[statement.line].line,
+                         foldedUnquoted: offset == 0 && statement.foldedUnquoted)
+                    }
+                }
+            guard let first = statements.first else { return BodyParse() }
+            // Each note with the statement it's about, so they come back in
+            // source order.
+            var notes: [(order: Int, note: ParseDiagnostic)] = []
+            // An unquoted `[` or `(` left open reads the next line as its label,
+            // as mermaid does (`A[one` then `continues]` is one node). An author
+            // who meant two statements can't tell from the diagram — one node
+            // whose label swallowed the next line, `one` newline `B[two` — so
+            // the line is named and they can look.
+            for (index, statement) in statements.enumerated() where statement.foldedUnquoted {
+                notes.append((index, .init(
+                    severity: .note, line: statement.line,
+                    message: "an unquoted '[' or '(' was left open, so the next line was read as text; check nothing was swallowed")))
+            }
+            let chart = parseFlowchart(header: first.text, body: statements.dropFirst().map(\.text)) { index, reason in
+                notes.append((index, .init(severity: .note, line: statements[index + 1].line, message: reason)))
+            }
+            guard let chart else { return BodyParse() }
+            if chart.nodes.isEmpty && chart.subgraphs.isEmpty {
+                notes.append((Int.max, .init(severity: .note, line: first.line,
+                                             message: "the flowchart has no nodes, so there's nothing to draw; it renders empty")))
+            }
+            let ordered = notes.sorted { $0.order < $1.order }.map(\.note)
+            guard chart.edges.count <= maxEdges else {
+                return BodyParse(notes: ordered, edgesOverCap: chart.edges.count)
+            }
+            return BodyParse(diagram: .flowchart(chart), notes: ordered)
         }
-        if header.hasPrefix("stateDiagram") {
-            return parseState(body: Array(lines.dropFirst())).map { .state($0) }
+        if header.text.hasPrefix("pie") {
+            var notes = headerNotes
+            let chart = parsePie(header: header.text, body: Array(lines.dropFirst())) { index, reason in
+                notes.append(.init(severity: .note, line: content[index + 1].line, message: reason))
+            }
+            return BodyParse(diagram: chart.map { .pie($0) }, notes: chart == nil ? [] : notes)
         }
-        if header.hasPrefix("classDiagram") {
-            return parseClass(body: Array(lines.dropFirst())).map { .classDiagram($0) }
+        if header.text.hasPrefix("sequenceDiagram") {
+            return done(parseSequence(body: Array(lines.dropFirst())).map { .sequence($0) })
         }
-        if header.hasPrefix("erDiagram") {
-            return parseER(body: Array(lines.dropFirst())).map { .er($0) }
+        if header.text.hasPrefix("stateDiagram") {
+            return done(parseState(body: Array(lines.dropFirst())).map { .state($0) })
         }
-        if header.hasPrefix("gantt") {
-            return parseGantt(body: Array(lines.dropFirst())).map { .gantt($0) }
+        if header.text.hasPrefix("classDiagram") {
+            return done(parseClass(body: Array(lines.dropFirst())).map { .classDiagram($0) })
         }
-        if header.hasPrefix("timeline") {
-            return parseTimeline(body: Array(lines.dropFirst())).map { .timeline($0) }
+        if header.text.hasPrefix("erDiagram") {
+            return done(parseER(body: Array(lines.dropFirst())).map { .er($0) })
         }
-        if header.hasPrefix("mindmap") {
+        if header.text.hasPrefix("gantt") {
+            return done(parseGantt(body: Array(lines.dropFirst())).map { .gantt($0) })
+        }
+        if header.text.hasPrefix("timeline") {
+            return done(parseTimeline(body: Array(lines.dropFirst())).map { .timeline($0) })
+        }
+        if header.text.hasPrefix("mindmap") {
             // Indentation is significant, so re-read the raw (untrimmed) source.
-            return parseMindmap(source: source).map { .mindmap($0) }
+            return done(parseMindmap(source: source).map { .mindmap($0) })
         }
-        if header.hasPrefix("journey") {
-            return parseJourney(body: Array(lines.dropFirst())).map { .journey($0) }
+        if header.text.hasPrefix("journey") {
+            return done(parseJourney(body: Array(lines.dropFirst())).map { .journey($0) })
         }
-        if header.hasPrefix("quadrantChart") {
-            return .quadrant(parseQuadrant(body: Array(lines.dropFirst())))
+        if header.text.hasPrefix("quadrantChart") {
+            return done(.quadrant(parseQuadrant(body: Array(lines.dropFirst()))))
         }
-        if header.hasPrefix("packet") {
-            return parsePacket(body: Array(lines.dropFirst())).map { .packet($0) }
+        if header.text.hasPrefix("packet") {
+            return done(parsePacket(body: Array(lines.dropFirst())).map { .packet($0) })
         }
-        if header.hasPrefix("xychart") {
-            return parseXYChart(body: Array(lines.dropFirst())).map { .xychart($0) }
+        if header.text.hasPrefix("xychart") {
+            return done(parseXYChart(body: Array(lines.dropFirst())).map { .xychart($0) })
         }
-        if header.hasPrefix("kanban") {
+        if header.text.hasPrefix("kanban") {
             // Indentation is significant, so re-read the raw (untrimmed) source.
-            return parseKanban(source: source).map { .kanban($0) }
+            return done(parseKanban(source: source).map { .kanban($0) })
         }
-        if header.hasPrefix("radar") {
-            return parseRadar(body: Array(lines.dropFirst())).map { .radar($0) }
+        if header.text.hasPrefix("radar") {
+            return done(parseRadar(body: Array(lines.dropFirst())).map { .radar($0) })
         }
-        if header.hasPrefix("treeView") {
+        if header.text.hasPrefix("treeView") {
             // Indentation is significant, so re-read the raw source.
-            return parseTreeView(source: source).map { .treeView($0) }
+            return done(parseTreeView(source: source).map { .treeView($0) })
         }
-        if header.hasPrefix("venn") {
-            return parseVenn(body: Array(lines.dropFirst())).map { .venn($0) }
+        if header.text.hasPrefix("venn") {
+            return done(parseVenn(body: Array(lines.dropFirst())).map { .venn($0) })
         }
-        if header.hasPrefix("cynefin") {
-            return parseCynefin(body: Array(lines.dropFirst())).map { .cynefin($0) }
+        if header.text.hasPrefix("cynefin") {
+            return done(parseCynefin(body: Array(lines.dropFirst())).map { .cynefin($0) })
         }
-        if header.hasPrefix("ishikawa") {
+        if header.text.hasPrefix("ishikawa") {
             // Indentation is significant, so re-read the raw source.
-            return parseIshikawa(source: source).map { .ishikawa($0) }
+            return done(parseIshikawa(source: source).map { .ishikawa($0) })
         }
-        if header.hasPrefix("eventmodeling") {
-            return parseEventModeling(body: Array(lines.dropFirst())).map { .eventModeling($0) }
+        if header.text.hasPrefix("eventmodeling") {
+            return done(parseEventModeling(body: Array(lines.dropFirst())).map { .eventModeling($0) })
         }
-        if header.hasPrefix("swimlane") {
-            return parseSwimlane(header: header, body: Array(lines.dropFirst())).map { .swimlane($0) }
+        if header.text.hasPrefix("swimlane") {
+            return done(parseSwimlane(header: header.text, body: Array(lines.dropFirst())).map { .swimlane($0) })
         }
-        if header.hasPrefix("wardley") {
-            return parseWardley(body: Array(lines.dropFirst())).map { .wardley($0) }
+        if header.text.hasPrefix("wardley") {
+            return done(parseWardley(body: Array(lines.dropFirst())).map { .wardley($0) })
         }
-        if header.hasPrefix("treemap") {
+        if header.text.hasPrefix("treemap") {
             // Indentation is significant, so re-read the raw (untrimmed) source.
-            return parseTreemap(source: source).map { .treemap($0) }
+            return done(parseTreemap(source: source).map { .treemap($0) })
         }
-        if header.hasPrefix("gitGraph") {
-            return parseGitGraph(body: Array(lines.dropFirst())).map { .gitGraph($0) }
+        if header.text.hasPrefix("gitGraph") {
+            return done(parseGitGraph(body: Array(lines.dropFirst())).map { .gitGraph($0) })
         }
-        if header.hasPrefix("sankey") {
-            return parseSankey(body: Array(lines.dropFirst())).map { .sankey($0) }
+        if header.text.hasPrefix("sankey") {
+            return done(parseSankey(body: Array(lines.dropFirst())).map { .sankey($0) })
         }
-        if header.hasPrefix("requirementDiagram") {
-            return parseRequirement(body: Array(lines.dropFirst())).map { .requirement($0) }
+        if header.text.hasPrefix("requirementDiagram") {
+            return done(parseRequirement(body: Array(lines.dropFirst())).map { .requirement($0) })
         }
-        if header.hasPrefix("zenuml") {
-            return parseZenUML(body: Array(lines.dropFirst())).map { .zenuml($0) }
+        if header.text.hasPrefix("zenuml") {
+            return done(parseZenUML(body: Array(lines.dropFirst())).map { .zenuml($0) })
         }
-        if header.hasPrefix("C4") {
-            return parseC4(body: Array(lines.dropFirst())).map { .c4($0) }
+        if header.text.hasPrefix("C4") {
+            return done(parseC4(body: Array(lines.dropFirst())).map { .c4($0) })
         }
-        if header.hasPrefix("architecture") {
-            return parseArchitecture(body: Array(lines.dropFirst())).map { .architecture($0) }
+        if header.text.hasPrefix("architecture") {
+            return done(parseArchitecture(body: Array(lines.dropFirst())).map { .architecture($0) })
         }
-        if header.hasPrefix("block-beta") {
-            return parseBlock(body: Array(lines.dropFirst())).map { .block($0) }
+        if header.text.hasPrefix("block-beta") {
+            return done(parseBlock(body: Array(lines.dropFirst())).map { .block($0) })
         }
-        return nil
+        return BodyParse()
     }
 
     // MARK: Flowchart
@@ -285,8 +413,13 @@ public enum MermaidParser {
     /// unquoted shape opener folded a following line into it: a quote, a `|`
     /// or `@{` opened a label the author meant, while a bare `[` or `(` is as
     /// often a typo, so `diagnose` can name the line a fold may have eaten.
-    static func joinedFlowchartLines(_ lines: [String]) -> [(text: String, line: Int, foldedUnquoted: Bool)] {
-        var joined: [(text: String, line: Int, foldedUnquoted: Bool)] = []
+    /// The last entry's `unclosed` says the source ran out while the lexer was
+    /// still inside a label — a string, a node's text, a `|…|`, a link's inline
+    /// text — so that statement never reached a boundary: it is unfinished, not
+    /// merely wrong.
+    static func joinedFlowchartLines(_ lines: [String])
+        -> [(text: String, line: Int, foldedUnquoted: Bool, unclosed: Bool)] {
+        var joined: [(text: String, line: Int, foldedUnquoted: Bool, unclosed: Bool)] = []
         // The lines so far of a statement whose label a line left open.
         var open: (text: String, line: Int, foldedUnquoted: Bool)?
         var mode = FlowchartLexMode.statement
@@ -302,7 +435,7 @@ public enum MermaidParser {
             let foldedUnquoted = open.map { $0.foldedUnquoted || readsLabelText(mode) } ?? false
             let end = lexFlowchart(line, splitting: false, starting: mode).end
             if case .statement = end {
-                joined.append((text, open?.line ?? index, foldedUnquoted))
+                joined.append((text, open?.line ?? index, foldedUnquoted, false))
                 open = nil
                 mode = .statement
             } else {
@@ -310,7 +443,7 @@ public enum MermaidParser {
                 mode = end
             }
         }
-        if let open { joined.append(open) }
+        if let open { joined.append((open.text, open.line, open.foldedUnquoted, true)) }
         return joined
     }
 
@@ -459,8 +592,12 @@ public enum MermaidParser {
             case .statement:
                 if blank, c == "%", i + 1 < chars.count, chars[i + 1] == "%" {
                     i = chars.count     // a comment: the rest of the line
-                    current = ""
-                    syntax = ""
+                    // A line that isn't split here keeps what its statements
+                    // already wrote; the split pass drops the comment again.
+                    if splitting {
+                        current = ""
+                        syntax = ""
+                    }
                     continue
                 }
                 switch c {
@@ -478,6 +615,18 @@ public enum MermaidParser {
                         blank = true
                         styled = nil
                         i += 1
+                        continue
+                    }
+                    if !entity {
+                        // A `;` ends a statement even on a line this pass
+                        // doesn't split: what follows it starts a new one, so a
+                        // trailing comment after it (`A --> B; %% [`) is a
+                        // comment rather than label text that folds the next
+                        // line in. The `;` stays in the line's text for the
+                        // split pass that reads it later.
+                        take(";", visible: true)
+                        i += 1
+                        blank = true
                         continue
                     }
                 case "\"": mode = .string(returnTo: nil)
@@ -822,6 +971,9 @@ public enum MermaidParser {
     /// host that wants to say the styling isn't drawn.
     static func parseFlowchart(header: String, body: [String],
                                setAside report: (_ index: Int, _ reason: String) -> Void = { _, _ in }) -> Flowchart? {
+        #if DEBUG
+        chartParseHook?()
+        #endif
         // Statements left out of the chart; a note that loses nothing (a
         // top-level `direction`) doesn't count.
         var setAsideCount = 0

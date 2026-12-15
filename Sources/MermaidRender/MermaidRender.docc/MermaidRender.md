@@ -43,3 +43,7 @@ Spacing and colors come from `MermaidLayout`'s `DiagramSpacing` and
 ### Embedding in text views
 
 - <doc:EmbeddingInTextViews>
+
+### Streaming previews
+
+- <doc:StreamingPreviews>

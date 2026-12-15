@@ -353,8 +353,11 @@ enum DiagramRenderer {
 
     /// Linux raster backend for an already-parsed diagram (the DOT/terminal
     /// path) — same Cairo pipeline as the source-string entry, no Mermaid parse.
+    /// `metadata` restores the caption (`title`) and accessibility statements a
+    /// source parse would have supplied; empty metadata is the bare model.
     static func renderImage(diagram: MermaidDiagram, title: String?,
-                            theme: DiagramTheme, spacing: DiagramSpacing = .regular) -> PlatformImage? {
+                            theme: DiagramTheme, spacing: DiagramSpacing = .regular,
+                            metadata: DiagramMetadata = DiagramMetadata()) -> PlatformImage? {
         let (size, edgePolylines, draw) = captionedPlan(
             renderPlan(for: diagram, theme: theme, spacing: spacing),
             caption: title, diagram: diagram, theme: theme, textScale: spacing.textScale)
@@ -375,7 +378,7 @@ enum DiagramRenderer {
         draw(context)
         context.restoreGState()
         var image = PlatformImage(surface: surface, size: canvasSize)
-        image.accessibilityDescription = MermaidAltText.describe(diagram)
+        image.accessibilityDescription = MermaidAltText.describe(diagram, metadata: metadata)
         return image
     }
     #endif
@@ -384,8 +387,11 @@ enum DiagramRenderer {
     /// Rasterizes an already-parsed diagram (no Mermaid parse, no cache) to a
     /// native image, sharing the exact `renderPlan`/`captionedPlan`/`paddedCanvas`
     /// pipeline used for a Mermaid source. The DOT/terminal render path.
+    /// `metadata` restores the caption (`title`) and accessibility statements a
+    /// source parse would have supplied; empty metadata is the bare model.
     static func image(for diagram: MermaidDiagram, title: String?,
-                      theme: DiagramTheme, spacing: DiagramSpacing = .regular) -> PlatformImage? {
+                      theme: DiagramTheme, spacing: DiagramSpacing = .regular,
+                      metadata: DiagramMetadata = DiagramMetadata()) -> PlatformImage? {
         let (size, edgePolylines, draw) = captionedPlan(
             renderPlan(for: diagram, theme: theme, spacing: spacing),
             caption: title, diagram: diagram, theme: theme, textScale: spacing.textScale)
@@ -399,7 +405,7 @@ enum DiagramRenderer {
             if let appearance { appearance.performAsCurrentDrawingAppearance(render) } else { render() }
             return true
         }
-        image.accessibilityDescription = MermaidAltText.describe(diagram)
+        image.accessibilityDescription = MermaidAltText.describe(diagram, metadata: metadata)
         #else
         let traits = UITraitCollection(userInterfaceStyle: theme.prefersDark ? .dark : .light)
         var format = UIGraphicsImageRendererFormat.preferred()
@@ -411,9 +417,27 @@ enum DiagramRenderer {
                 draw(rendererContext.cgContext)
             }
         }
+        // UIImage's accessibilityLabel is @MainActor (NSImage's
+        // accessibilityDescription is not), so a label is set only where UIKit
+        // allows one — a render already on the main thread, which is the
+        // SwiftUI/UIKit call site. Off-thread callers go through
+        // `MermaidRenderer.renderImage(diagram:…)`, which applies it on the
+        // main actor after the detached render instead of dropping it.
+        applyNarrationIfOnMainActor(MermaidAltText.describe(diagram, metadata: metadata), to: image)
         #endif
         return image
     }
+
+    #if canImport(UIKit) && !os(macOS)
+    /// Sets a UIKit image's accessibility label from nonisolated render code:
+    /// the label is `@MainActor`, so this labels the image when the caller is
+    /// already on the main thread and does nothing otherwise, rather than
+    /// assuming an isolation UIKit doesn't guarantee.
+    static func applyNarrationIfOnMainActor(_ narration: String, to image: PlatformImage) {
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { image.accessibilityLabel = narration }
+    }
+    #endif
 
     static func attachmentString(source: String, theme: DiagramTheme,
                                  spacing: DiagramSpacing = .regular) -> NSAttributedString? {
