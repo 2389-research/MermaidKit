@@ -62,7 +62,7 @@ new `MermaidDiagram` case, so no consumer's exhaustive switch changes.
 
 ### Tests
 
-- macOS package tests: **702** (0 failures, 4 env-gated skips; 58s), including
+- macOS package tests: **703** (0 failures, 4 env-gated skips; 58s), including
   `StreamingPreviewRecipeTests` (the recipe's four host rules against the real
   APIs) and the snapshot suites from #151–#153.
 - `swift run preview-recipe` on Apple silicon: 5-chunk stream

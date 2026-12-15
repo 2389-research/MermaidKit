@@ -625,4 +625,33 @@ final class PreviewSnapshotRegressionTests: XCTestCase {
         XCTAssertEqual(wideAnalysis.diagnostics.map(\.severity), [.error, .note])
         XCTAssertEqual(wideAnalysis.diagnostics.last?.line, MermaidParser.maxEdges + 3)
     }
+
+    /// A withheld tail can carry an edge the full text is over the cap for, so
+    /// the prefix is analysed even when the full parse tripped `maxEdges`. The
+    /// tail `Z --> Q["open` still reads `Z --> Q`: the source is one edge past
+    /// the cap, and the prefix before the tail — the whole drawable chart — is
+    /// exactly at it. Skipping that prefix because the full parse failed would
+    /// refuse a snapshot that has something to draw.
+    func testATailOverTheEdgeCapStillYieldsItsDrawablePrefix() throws {
+        let atCap = "flowchart TD\n"
+            + (0..<MermaidParser.maxEdges).map { "A --> B\($0)" }.joined(separator: "\n")
+
+        // The tail's edge is real: closed, it is a source one edge over the cap
+        // and nothing at all is drawable.
+        let closedTail = atCap + "\nZ --> Q[\"open\"]"
+        let closedAnalysis = MermaidParser.analyzePreview(closedTail)
+        XCTAssertEqual(closedAnalysis.verdict, .unsafe)
+        XCTAssertEqual(closedAnalysis.diagnostics.first?.message,
+                       "flowchart has \(MermaidParser.maxEdges + 1) edges; the cap is \(MermaidParser.maxEdges) (MermaidParser.maxEdges)")
+
+        // Unfinished, that same edge is withheld with the statement it belongs
+        // to, and the chart under it draws.
+        let source = atCap + "\nZ --> Q[\"open\nmore"
+        let analysis = MermaidParser.analyzePreview(source)
+        XCTAssertEqual(analysis.verdict, .prefix)
+        XCTAssertEqual(edges(analysis.diagram).count, MermaidParser.maxEdges)
+        let pending = try XCTUnwrap(analysis.pending)
+        XCTAssertEqual(pending.text, "Z --> Q[\"open\nmore")
+        XCTAssertEqual(pending.startLine, MermaidParser.maxEdges + 2)
+    }
 }

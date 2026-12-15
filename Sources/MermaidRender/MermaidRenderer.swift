@@ -48,7 +48,10 @@ public enum MermaidRenderer {
     /// ~25 ms rasterized). Shares the sync API's render cache. Deliberately
     /// NOT an overload of `image`: a same-name async twin silently captures
     /// every call in async contexts, making the cheap sync cache-hit path
-    /// unreachable there. Cancelling the calling task cancels the render.
+    /// unreachable there. Cancellation is cooperative: the detached task
+    /// checks it once, before it renders, so a caller cancelled before that
+    /// point returns nil, while a cancel arriving mid-render can't interrupt
+    /// the raster (under ~25 ms) and still yields the image.
     public static func renderImage(source: String, theme: DiagramTheme,
                                    spacing: DiagramSpacing = .regular) async -> sending PlatformImage? {
         // NSImage's Sendable conformance is explicitly unavailable, so the

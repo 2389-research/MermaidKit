@@ -126,7 +126,13 @@ extension MermaidParser {
         // typing. One shorter prefix is analysed — the one the tail starts at —
         // never every prefix on the way. A prefix that draws nothing leaves the
         // snapshot unsafe, so a cap it trips is reported rather than hidden.
-        if let tail = unfinishedFlowchartStatement(in: analysis.content) {
+        // The prefix is tried even when the full parse tripped `maxEdges`: a
+        // withheld tail can carry an edge of its own (`Z --> Q["open` still
+        // reads `Z --> Q`), so an over-cap full parse doesn't imply an over-cap
+        // prefix. Finding the tail re-lexes the flowchart, so it is located
+        // once, here, and the note at the bottom is handed it.
+        let tail = unfinishedFlowchartStatement(in: analysis.content)
+        if let tail {
             // `written` ends where the tail begins, so its last line's start is
             // the column the tail starts at — a `;`-separated statement begins
             // mid-line, and an unfinished label on its own line at column 0.
@@ -153,7 +159,7 @@ extension MermaidParser {
         // about the line the author stopped on, and no note an earlier line
         // earned is reworded to say it.
         var diagnostics = rejection(in: normalized, edgesOverCap: analysis.edgesOverCap)
-        diagnostics += unfinishedTailNotes(in: analysis.content)
+        diagnostics += unfinishedTailNotes(tail)
         return PreviewAnalysis(verdict: .unsafe, diagram: nil, metadata: metadata,
                                diagnostics: diagnostics, pending: nil)
     }
@@ -167,8 +173,11 @@ extension MermaidParser {
     /// half-written last statement without a diagnostic and has no boundary
     /// table, so nothing is claimed about its tail: an unsupported recovery is
     /// not proof of completeness.
-    static func unfinishedTailNotes(in content: [(text: String, line: Int, offset: Int)]) -> [ParseDiagnostic] {
-        guard let statement = unfinishedFlowchartStatement(in: content) else { return [] }
+    ///
+    /// Takes the tail `analyzePreview` already located, nil included, so a
+    /// snapshot that drew nothing doesn't re-lex the flowchart to find it again.
+    static func unfinishedTailNotes(_ statement: (text: String, line: Int, offset: Int)?) -> [ParseDiagnostic] {
+        guard let statement else { return [] }
         let written = statement.text.count > 60
             ? String(statement.text.prefix(57)) + "…"
             : statement.text
