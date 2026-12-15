@@ -63,8 +63,17 @@ actor PreviewHost {
 func snapshot(_ text: String, into host: PreviewHost) async {
     let (ticket, analysis) = await host.ask(text)
 
-    // Nothing drawable (`.unsafe`): keep the frame already on screen. The
-    // diagnostics still describe this text exactly.
+    // Set *and* clear from every snapshot: a settled snapshot clears the
+    // status, so the same text reads the same whether it arrived whole or
+    // after a partial one.
+    status = analysis.pending.map { .typing(line: $0.startLine) } ?? .idle
+
+    // Report every snapshot, `.unsafe` included: the frame on screen came from
+    // earlier text, and these say why nothing newer replaced it.
+    report(analysis.diagnostics)
+
+    // Nothing drawable (`.unsafe`): keep the frame already on screen — the
+    // diagnostics above have already said why.
     guard let candidate = analysis.diagram else { return }
 
     // Metadata rides along: the front-matter `title:` becomes the caption band,
@@ -78,7 +87,7 @@ func snapshot(_ text: String, into host: PreviewHost) async {
 }
 ```
 
-Four rules make it hold together:
+Five rules make it hold together:
 
 - **Ask about the buffer you have.** The host keeps the source string; the
   analysis is asked about that same string. There is no "apply this chunk" call
@@ -94,21 +103,28 @@ Four rules make it hold together:
 - **Check the ticket at completion, not at request.** Two asks can be in flight
   at once (fast typing, a large diagram). The older completion must not paint;
   compare its ticket against the newest ask's and drop it.
+- **Set and clear the typing status from `pending`.** `pending` is the whole
+  statement of "still arriving": non-nil sets the status, nil clears it. That
+  is why a complete snapshot has to clear it — otherwise the last half-written
+  statement keeps a "typing" label after its destination has arrived.
 
 ## On stream end
 
 The last snapshot may have been skipped, cancelled, or still be rendering.
-Analyse the exact full input one more time and surface **its** diagnostics, even
-while an older image is still visible:
+When the text stops arriving, report the diagnostics of the exact full input
+with `MermaidParser.diagnose`, not the last snapshot's `diagnostics` — a
+`.prefix` snapshot reports only the part it drew, so a genuine error on the
+very last line (or a source the full parse refuses) is missing from its notes:
 
 ```swift
-let settled = MermaidParser.analyzePreview(fullSource)
-report(settled.diagnostics)          // about the text the author ended with
+report(MermaidParser.diagnose(fullSource))   // about the exact text the author ended with
 ```
 
-That is the difference between "the picture is a prefix of what you wrote" and
-"the picture is old and this is why": a dangling statement, a typo'd header, an
-over-cap source, all reported at their own line.
+The snapshot still answers "what is on screen and where the withheld tail
+starts"; `diagnose` answers "what does this finished text say". That is the
+difference between "the picture is a prefix of what you wrote" and "the picture
+is old and this is why": a dangling statement, a typo'd header, an over-cap
+source, all reported at their own line.
 
 ## Skipping the preview
 

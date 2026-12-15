@@ -544,15 +544,17 @@ if let diagram = analysis.diagram {                    // nil: keep the last fra
         show(image)                                     // if it is still the newest
     }
 }
-report(analysis.diagnostics)                            // errors, or notes
+status = analysis.pending.map { .typing(line: $0.startLine) } ?? .idle  // set and clear
+report(analysis.diagnostics)                            // errors, notes, or why nothing draws
 ```
 
 No debounce interval is required — a snapshot is a pure function of the string,
 so asking on every keystroke is correct, and so is asking occasionally. There
 is no session, no retention and no scheduling in the package: the source
 buffer, the frame on screen and the ticket that decides what may replace it are
-yours. On stream end, analyse the exact full input once more to report **its**
-diagnostics even while an older image remains visible.
+yours. On stream end, report `MermaidParser.diagnose(fullSource)` for the exact
+finished text — a `.prefix` snapshot's diagnostics cover only the part it drew,
+so a genuine error on the last line would otherwise go unmentioned.
 
 Two other ways to take it:
 

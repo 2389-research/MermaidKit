@@ -225,16 +225,25 @@ func refreshPreview(from text: String) {
         canvas.show(diagram)                        // complete or prefix: safe to draw
     }                                               // nil: keep the last frame
 
-    if analysis.verdict == .complete {
-        report(analysis.diagnostics)                // final for this text
-    } else if let pending = analysis.pending {
-        status = .typing(line: pending.startLine)   // pending.text is not in the picture yet
-        report(analysis.diagnostics)                // only the prefix's notes
-    }
+    // Set *and* clear from every snapshot: a settled snapshot clears the
+    // status, so the same text reads the same whether it arrived whole or
+    // after a partial one.
+    status = analysis.pending.map { .typing(line: $0.startLine) }
+        ?? .idle                                    // pending.text is not in the picture yet
+
+    // Reported for every verdict, `.unsafe` included: the frame on screen is
+    // old, and these say why it was left alone.
+    report(analysis.diagnostics)                    // the prefix's notes, or why not
 
     caption = analysis.metadata.title ?? analysis.diagram?.titleText
 }
 ```
+
+**When the text stops arriving**, report `MermaidParser.diagnose(fullSource)`,
+not the last snapshot's `diagnostics`. A `.prefix` snapshot reports only the
+part it drew, so a final statement that is genuinely wrong — or a source the
+full parse refuses — is missing from its notes. The snapshot answers "what can
+I draw"; `diagnose` answers "what does this finished text say".
 
 Metadata behavior:
 

@@ -12,8 +12,9 @@
 //      analysis carried, stamped with a ticket taken before the render starts;
 //   3. keep the frame you already have when the snapshot is `.unsafe` (nothing
 //      newer is safe) or when a completion's ticket is no longer the newest;
-//   4. when the stream ends, analyse the exact full input and surface *its*
-//      diagnostics, even while an older image is still on screen.
+//   4. when the stream ends, `diagnose` the exact full input and surface those
+//      diagnostics, even while an older image is still on screen — a `.prefix`
+//      snapshot's notes cover only the part it drew.
 //
 // Nothing here is retention, scheduling or transport — that is the host's job.
 // Frames are printed instead of painted, so no UI framework is involved.
@@ -176,26 +177,35 @@ for (index, chunk) in chunks.enumerated() {
         print("  \(position) — \(describe(result.asked.analysis))")
         print("      kept \(kept) on screen")
     }
+    // Every snapshot is reported, `.unsafe` included: the frame on screen came
+    // from earlier text, and these say why nothing newer replaced it.
+    for diagnostic in result.asked.analysis.diagnostics {
+        print("      diagnostic: \(describe(diagnostic))")
+    }
 }
 
 // MARK: - Stream end
 
 // The last snapshot may have been skipped, or its render may still be in
-// flight. This is the one analysis that is definitely for the text the author
-// ended with — so its diagnostics are the ones to surface, even while the frame
-// on screen comes from earlier text.
+// flight. Only the snapshot knows what is on screen and where a withheld tail
+// starts; only `diagnose` speaks for the finished text. A `.prefix` snapshot
+// reports just the part it drew, so a final statement that is genuinely wrong —
+// or a source the full parse refuses — is missing from its notes. So the
+// stream-end report is `diagnose`'s, asked about the exact full input, even
+// while the frame on screen comes from earlier text.
 print("")
-print("Stream end — analyse the exact full input, whatever is on screen:")
+print("Stream end — diagnose the exact full input, whatever is on screen:")
 let settled = MermaidParser.analyzePreview(source)
 print("  \(describe(settled))")
 if let visible = await host.visible {
     print("  still visible: frame #\(visible.ticket) \(describe(visible.size)), "
         + "drawn from earlier text")
 }
-if settled.diagnostics.isEmpty {
+let finalDiagnostics = MermaidParser.diagnose(source)
+if finalDiagnostics.isEmpty {
     print("  diagnostics: none — the parser set nothing aside")
 } else {
-    for diagnostic in settled.diagnostics {
+    for diagnostic in finalDiagnostics {
         print("  diagnostic: \(describe(diagnostic))")
     }
 }

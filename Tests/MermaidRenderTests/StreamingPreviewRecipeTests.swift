@@ -32,10 +32,15 @@ final class StreamingPreviewRecipeTests: XCTestCase {
         private(set) var visible: Frame?
         private(set) var latestTicket = 0
         private(set) var supersededCompletions = 0
+        /// The recipe's typing status, set *and* cleared from `pending` on every
+        /// snapshot — nil whenever the snapshot withheld no tail.
+        private(set) var typingLine: Int?
 
         func ask(_ text: String) -> (ticket: Int, analysis: PreviewAnalysis) {
             latestTicket += 1
-            return (latestTicket, MermaidParser.analyzePreview(text))
+            let analysis = MermaidParser.analyzePreview(text)
+            typingLine = analysis.pending?.startLine
+            return (latestTicket, analysis)
         }
 
         @discardableResult
@@ -108,6 +113,10 @@ final class StreamingPreviewRecipeTests: XCTestCase {
 
         let result = try await snapshot("flowchar TD\nA --> B\n", into: host)
         XCTAssertEqual(result.asked.analysis.verdict, .unsafe)
+        XCTAssertEqual(result.asked.analysis.diagnostics,
+                       MermaidParser.diagnose("flowchar TD\nA --> B\n"),
+                       "an unsafe snapshot is reportable even though it draws nothing")
+        XCTAssertEqual(result.asked.analysis.diagnostics.map(\.severity), [.error])
         XCTAssertNil(result.frame)
         let after = await host.visible
         XCTAssertEqual(after, before, "an unsafe snapshot must keep the previous frame")
@@ -151,6 +160,64 @@ final class StreamingPreviewRecipeTests: XCTestCase {
         let afterSettling = await host.visible
         XCTAssertEqual(afterSettling, visible,
                        "reporting diagnostics must not touch the frame on screen")
+    }
+
+    /// The typing status is set *and* cleared from `pending`: a half-written
+    /// edge sets it at its own line, the destination clears it, and the text
+    /// that arrived through a partial snapshot ends up with the same status as
+    /// the same text that arrived whole.
+    func testAHalfWrittenEdgeSetsTheTypingStatusAndTheDestinationClearsIt() async throws {
+        let host = PreviewHost()
+        try await snapshot("flowchart TD\nA --> B\nB -->", into: host)
+        let typing = await host.typingLine
+        XCTAssertEqual(typing, 3, "the withheld tail sets the status at its own line")
+
+        try await snapshot("flowchart TD\nA --> B\nB --> C\n", into: host)
+        let settled = await host.typingLine
+        XCTAssertNil(settled, "the destination arrived: nothing is still being typed")
+
+        let whole = PreviewHost()
+        try await snapshot("flowchart TD\nA --> B\nB --> C\n", into: whole)
+        let arrivedWhole = await whole.typingLine
+        XCTAssertEqual(arrivedWhole, settled,
+                       "a settled snapshot reads the same whether it arrived whole or after a partial one")
+    }
+
+    /// The stream-end rule, on the tail a stream ends on most often: a dangling
+    /// arrow. The snapshot withholds `B -->` and reports nothing, because it
+    /// drew only the text before that statement — so a host that printed the
+    /// snapshot's `diagnostics` at stream end would say the parser set nothing
+    /// aside about text that ends on an unfinished edge. `diagnose` of the same
+    /// text names the line, and the earlier frame still stays on screen.
+    func testADanglingArrowAtStreamEndIsReportedByDiagnose() async throws {
+        let host = PreviewHost()
+        try await snapshot("flowchart TD\nA --> B\n", into: host)
+
+        let source = "flowchart TD\nA --> B\nB -->"
+        let result = try await snapshot(source, into: host)
+        let analysis = result.asked.analysis
+        XCTAssertEqual(analysis.verdict, .prefix)
+        XCTAssertEqual(analysis.pending?.text, "B -->")
+        XCTAssertEqual(analysis.pending?.startLine, 3)
+        XCTAssertEqual(analysis.diagnostics, [], "a prefix reports only the part it drew")
+        XCTAssertEqual(result.frame?.ticket, 2,
+                       "the completed edge draws while the arrow dangles")
+
+        let finalReport = MermaidParser.diagnose(source)
+        XCTAssertEqual(finalReport.map(\.severity), [.note])
+        XCTAssertEqual(finalReport.map(\.line), [3], "the unfinished line is named as written")
+        XCTAssertNotEqual(finalReport, analysis.diagnostics,
+                          "the snapshot's notes are not the finished text's report")
+
+        // The same divergence with a bigger consequence: a quote that swallowed
+        // the body leaves the snapshot reporting its empty candidate's note,
+        // while the finished text is refused with an error. The report at
+        // stream end is the error.
+        let swallowed = "flowchart TD\nA[\"Hello] --> B\nB -->"
+        let suffix = MermaidParser.analyzePreview(swallowed)
+        XCTAssertEqual(suffix.verdict, .prefix)
+        XCTAssertEqual(suffix.diagnostics.map(\.severity), [.note])
+        XCTAssertEqual(MermaidParser.diagnose(swallowed).map(\.severity), [.error])
     }
 
     /// The second path: a caller that skips the preview parses once and renders
