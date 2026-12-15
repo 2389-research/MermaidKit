@@ -229,7 +229,11 @@ extension MermaidParser {
             }
         }
         guard let last = statements.last else { return nil }
-        if last.unclosed { return (last.text, last.line, last.offset) }
+        // Joining sees delimiters in trailing comments (`A --> B; %% [`).
+        // Confirm the opener survives statement splitting before withholding it.
+        if last.unclosed, joinedFlowchartLines([last.text]).first?.unclosed == true {
+            return (last.text, last.line, last.offset)
+        }
         return endsInBareLink(flowchartSyntax(last.text))
             ? (last.text, last.line, last.offset) : nil
     }
@@ -281,6 +285,8 @@ extension MermaidParser {
             end = open - 1
             trimTrailingBlanks()
         }
+        // Invisible links have no arrowhead and require at least three tildes.
+        if end >= 3, syntax[(end - 3)..<end].allSatisfy({ $0 == "~" }) { return true }
         var head = false
         if end > 0, [">", "x", "o"].contains(syntax[end - 1]) {
             head = true

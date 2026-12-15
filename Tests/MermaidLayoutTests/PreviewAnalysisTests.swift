@@ -262,11 +262,28 @@ final class PreviewAnalysisTests: XCTestCase {
             message: "unfinished statement 'A -->'; the source ends before it does"))
     }
 
+    func testCommentDelimitersCannotHideAnEdge() {
+        for comment in ["[", "\"", "A -->|"] {
+            let result = MermaidParser.analyzePreview("flowchart TD\nA --> B; %% \(comment)")
+            XCTAssertEqual(result.verdict, .complete, comment)
+            XCTAssertEqual(edges(result.diagram), ["A->B"], comment)
+            XCTAssertNil(result.pending)
+        }
+    }
+
+    func testInvisibleLinkWaitsForDestination() {
+        let source = "flowchart TD\nA --> B\nB ~~~~"
+        XCTAssertEqual(MermaidParser.analyzePreview(source).pending?.text, "B ~~~~")
+        let finished = MermaidParser.analyzePreview(source + " C")
+        XCTAssertEqual(finished.verdict, .complete)
+        XCTAssertEqual(edges(finished.diagram), ["A->B", "B->C"])
+    }
+
     /// Every shape of unfinished link and label the flowchart lexer can see is
     /// withheld from the line its statement starts on: the header alone is the
     /// candidate, and the tail is the text the author wrote from there on.
     func testEveryUnfinishedFlowchartTailIsWithheldAtItsOwnLine() throws {
-        let tails = ["A -->", "A ---", "A -.->", "A --o", "A ==>", "A -->|label|",
+        let tails = ["A -->", "A ---", "A -.->", "A --o", "A ==>", "A ~~~", "A -->|label|",
                      "A & -->", "A[\"Ti", "A -- text", "A -->|lab"]
         for tail in tails {
             let analysis = MermaidParser.analyzePreview("flowchart TD\n\(tail)")
