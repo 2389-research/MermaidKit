@@ -292,5 +292,21 @@ Metadata behavior:
   `parse`/`diagnose` rows remain the baseline.
 - **#153** replays the release-check stream across dialects and chunk
   boundaries, including the no-newline final line and the invalid final line.
+  **Shipped** as
+  `Tests/MermaidLayoutTests/PreviewSnapshotRegressionTests.swift`, which holds
+  the three verdicts above to one testable rule at every boundary: whatever a
+  snapshot says is drawn must be `parse` of the text it actually drew, and its
+  notes must be `diagnose` of that same text. It replays `flowchart TD\nA --> B\n`
+  + `B -->` + ` C\n` whole, as its three authored chunks, line by line, eight
+  characters at a time and one character at a time (equal text ⇒ equal
+  snapshot, and nothing already drawn is replaced while the destination
+  arrives); splits a CRLF between `\r` and `\n`; walks multi-byte labels so the
+  tail's offset is proved to be a UTF-8 offset and its line the author's; checks
+  the no-newline final line, every deletion back to nothing, replacement and a
+  header typo; runs all 30 family fixtures complete, line by line, and with a
+  dangling link appended, where only flowchart may claim a tail; pins the
+  no-candidate, empty-candidate, mid-line-`;`, nested-subgraph, multiline-label
+  and recorded-limitation cases; and refuses both caps at their exact boundary.
+  No defect was found in #151/#152's behavior, so it changed none of it.
 - **#155** (outside this milestone) may measure incremental state; none of the
   names above depend on it.
