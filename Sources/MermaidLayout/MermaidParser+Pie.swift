@@ -10,6 +10,9 @@ extension MermaidParser {
     /// dropped row's index to `setAside`, so nothing disappears silently.
     static func parsePie(header: String, body: [String],
                          setAside: (Int, String) -> Void = { _, _ in }) -> PieChart? {
+        #if DEBUG
+        chartParseHook?()
+        #endif
         var title: String?
         var first = 0
 

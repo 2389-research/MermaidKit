@@ -265,7 +265,27 @@ Metadata behavior:
 
 - **#151** implements `analyzePreview` with one parse pass plus the flowchart
   boundary table; it must not change `parse` or `diagnose`. The characterization
-  tests above stay green unchanged.
+  tests above stay green unchanged. **Shipped**, settling these details for what
+  follows:
+  - one shared pass (`MermaidParser.sourceAnalysis`) now backs `parseWithMetadata`,
+    `diagnose` and `analyzePreview`, so a chart is parsed once per call instead
+    of once for the diagram and again for the notes; `parse`/`diagnose` output
+    is byte-identical, `PreviewAnalysisTests.testASnapshotParsesItsChartOnce`
+    counts the parses.
+  - `.prefix` and `Pending` are declared as settled, but **no analysis produces
+    them yet**: an unfinished flowchart tail is still `.complete` + today's
+    `.note` when a chart draws, and `.unsafe` when nothing does.
+  - for `.unsafe`, the rejected snapshot reports `diagnose`'s error *and* one
+    `.note` per statement the source ends inside, at its own line:
+    `unfinished statement 'A -->'; the source ends before it does`. Detection
+    is the lexer's open-label mode (`joinedFlowchartLines`'s `unclosed`) plus a
+    masked-syntax link check, so `@@@` and `A --> B &` are still ordinary notes,
+    and every non-flowchart dialect still claims no tail.
+  - `metadata` is `metadata(in: source)` verbatim, including its reading of a
+    CRLF front-matter fence as written (`---\r` is not `---`), where
+    `parseWithMetadata` finds the title; the divergence is pinned in
+    `testMetadataFollowsMetadataInAcrossACRLFFrontMatterFence` rather than
+    settled inside the snapshot call.
 - **#152** only changes what `analyzePreview` returns for unfinished flowchart
   tails: `.prefix` + `pending` instead of today's note/failure. The recorded
   `parse`/`diagnose` rows remain the baseline.
