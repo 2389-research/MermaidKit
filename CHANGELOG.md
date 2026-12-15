@@ -1,5 +1,83 @@
 # Changelog
 
+## 2.13.0 — A preview for the text you have right now
+
+Stateless previews. A host that shows Mermaid while it is still being typed gets
+one call that answers both of its questions about exactly the string it holds —
+what can I draw, and what did the parser set aside or refuse — plus an off-thread
+render that takes the parsed candidate and its metadata. Nothing is remembered
+between calls, and nothing about retention, scheduling or transport enters the
+package. Additive: every existing entry point keeps its behavior, and the
+conformance signature is unchanged.
+
+### Added
+
+- **`MermaidParser.analyzePreview(_:)` → `PreviewAnalysis` (#151).** One
+  stateless pass over a snapshot: the parsed candidate (or none), the source's
+  metadata *even when nothing parses* (closing the `parseWithMetadata` gap),
+  the diagnostics of that same parse, and a verdict — `.complete`, `.prefix` or
+  `.unsafe`. `parse`, `diagnose` and `metadata(in:)` are unchanged; all three
+  now share one internal pass, so a snapshot parses its chart once.
+- **Flowchart tails are withheld, not failed (#152).** A source that ends inside
+  a statement the flowchart lexer can see has no boundary (`A -->`, `A -.->`,
+  `A -->|label|`, `A["Ti`, `A -- text`) comes back `.prefix`: `diagram` is the
+  parse of everything before the tail, and `pending` carries the tail's exact
+  text, 1-based line and UTF-8 offset as a suffix of the unmodified input. No
+  closing syntax is invented, and no other dialect claims a tail — an
+  unsupported recovery is not proof of completeness.
+- **`MermaidRenderer.renderImage(diagram:theme:spacing:metadata:)` (#150).** The
+  async twin of the model path: render an already-parsed diagram off the calling
+  thread, carrying the front-matter `title:` (drawn as the caption band) and the
+  `accTitle:`/`accDescr:` statements (leading the accessibility description)
+  that `parseWithMetadata` or `analyzePreview` handed back. The sync
+  `image(diagram:…)` gained the same optional `metadata`; no source-based entry
+  point changed.
+
+### Documentation
+
+- **Streaming Previews** DocC article and a README section: the host owns the
+  source buffer, the frame on screen and the ticket that decides what may
+  replace it. Ask per snapshot (no debounce interval is required or provided),
+  draw a candidate with its metadata, keep the frame you have when the verdict
+  is `.unsafe` or when a newer ask superseded that render, and on stream end
+  analyse the exact full input so its diagnostics are reported even while an
+  older image remains visible. Notes vs errors, the flowchart-only recovery
+  limits, original line numbers and the absence of incremental layout
+  guarantees are spelled out; the second path (`parseWithMetadata` →
+  `renderImage(diagram:…)`, no preview) is shown alongside it.
+- **Compiled example:** `Sources/preview-recipe/main.swift` (`swift run
+  preview-recipe`) is the recipe as a running host — chunked stream, ticket
+  rule, keep-on-unsafe, stream-end diagnostics, then the skip-the-preview path.
+  It builds on every platform (`#if`-guarded raster, analysis-only where the
+  `LinuxRaster` trait is off) and is not a package product.
+
+### API review
+
+Additive only, under CONTRIBUTING's API-stability stance: two new entry points
+and three new types (`PreviewAnalysis`, its `Verdict` and `Pending`), all `let`
+properties and `Hashable, Sendable`; deliberately not `Codable` — `SceneWire`
+stays the only versioned wire contract. No change to `MermaidParser.parse`,
+`diagnose`, `metadata(in:)`, `ParseDiagnostic.Severity` or any message, and no
+new `MermaidDiagram` case, so no consumer's exhaustive switch changes.
+
+### Tests
+
+- macOS package tests: **702** (0 failures, 4 env-gated skips; 58s), including
+  `StreamingPreviewRecipeTests` (the recipe's four host rules against the real
+  APIs) and the snapshot suites from #151–#153.
+- `swift run preview-recipe` on Apple silicon: 5-chunk stream
+  (`.complete`, `.complete`, `.prefix`, `.complete`, `.unsafe`) — the `.prefix`
+  snapshot drew the `A --> B` prefix and the `.unsafe` paste kept frame #4 —
+  then stream-end diagnostics `line 1: unknown diagram type 'flowchar' — did you
+  mean 'flowchart'?` against the still-visible older frame, a late completion
+  dropped as superseded, the skip-the-preview path rendering 328×94pt with its
+  caption, and a `@@@` line reported as a `.note` at line 3.
+- **Linux not run on the machine that wrote this entry** (no Docker
+  available), so no Linux figure is claimed: the `linux` CI job
+  (`swift build`/`swift test --traits LinuxRaster`, plus the Silica-free
+  `MermaidLayout` build) is the verification of record and must pass before
+  this release ships.
+
 ## 2.12.1 — Treemap labels keep their own `:::`
 
 A patch that carries the treemap fix that missed the v2.12.0 train (PR #141

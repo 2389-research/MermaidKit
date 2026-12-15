@@ -527,13 +527,54 @@ the WebAssembly build
   written). Nothing is remembered between calls, so appends, edits, deletions
   and pastes all need is the current string.
 
+## Streaming previews
+
+MermaidKit renders synchronously and caches by (source, theme, spacing), so a
+host that shows a diagram while its source is still being typed supplies the
+policy: buffer the text, ask `MermaidParser.analyzePreview` about exactly that
+string, render the candidate off-thread with the metadata it carried, and keep
+the frame you already have when nothing newer is safe — or when a newer
+snapshot has already superseded that render.
+
+```swift
+let analysis = MermaidParser.analyzePreview(text)
+if let diagram = analysis.diagram {                    // nil: keep the last frame
+    if let image = await MermaidRenderer.renderImage(  // off the caller's thread
+        diagram: diagram, theme: theme, metadata: analysis.metadata) {
+        show(image)                                     // if it is still the newest
+    }
+}
+report(analysis.diagnostics)                            // errors, or notes
+```
+
+No debounce interval is required — a snapshot is a pure function of the string,
+so asking on every keystroke is correct, and so is asking occasionally. There
+is no session, no retention and no scheduling in the package: the source
+buffer, the frame on screen and the ticket that decides what may replace it are
+yours. On stream end, analyse the exact full input once more to report **its**
+diagnostics even while an older image remains visible.
+
+Two other ways to take it:
+
+- **Skip the preview.** `MermaidParser.parseWithMetadata` (finished text)
+  returns the diagram plus its front-matter metadata for
+  `renderImage(diagram:theme:spacing:metadata:)` — no analysis, no `.prefix`.
+- **Whole recipe, compiled:**
+  [`Sources/preview-recipe/main.swift`](Sources/preview-recipe/main.swift)
+  (`swift run preview-recipe`) is a whole host: chunked stream, ticket rule for
+  stale completions, keep-on-unsafe, stream-end diagnostics and the
+  skip-the-preview path. The DocC article **Streaming Previews** explains the
+  verdicts, notes vs errors, the flowchart-only recovery limits and why
+  snapshots carry no incremental layout guarantees.
+
 ## Documentation
 
 DocC catalogs ship with the package (Xcode: Product → Build Documentation;
 Swift Package Index hosts them):
 
 - **MermaidRender** — Getting Started · Theming (brand themes, palettes,
-  canvas rules) · Embedding in Text Views
+  canvas rules) · Embedding in Text Views · **Streaming Previews** (the host
+  recipe: snapshots, stale completions, keep-the-last-frame)
 - **MermaidLayout** — Headless Layout (measurer injection, other backends,
   programmatic diagrams) · Scene Geometry and Linting · **Adding a Diagram
   Type** (the full five-file walkthrough)
