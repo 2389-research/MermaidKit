@@ -173,7 +173,9 @@ final class StreamingPreviewRecipeTests: XCTestCase {
         let fromSource = try XCTUnwrap(MermaidRenderer.image(source: source, theme: theme))
         XCTAssertEqual(fromModel.size, fromSource.size,
                        "the model path must draw the same caption band and boxes")
+        #if os(macOS) || canImport(SilicaCairo)
         XCTAssertNotNil(fromModel.accessibilityDescription)
+        #endif
     }
 }
 #endif
