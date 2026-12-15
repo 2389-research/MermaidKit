@@ -81,6 +81,15 @@ extension MermaidParser {
     ///     report(analysis.diagnostics)                 // notes, or why not
     ///     caption = analysis.metadata.title ?? analysis.diagram?.titleText
     /// }
+    ///
+    /// func streamEnded(_ originalSource: String) {     // text stopped arriving
+    ///     let settled = MermaidParser.analyzePreview(originalSource)
+    ///     // The author's verdict about what they wrote is the whole source's,
+    ///     // not the prefix that drew: for `.prefix`, `settled.diagnostics`
+    ///     // describe only the drawn prefix and never the withheld tail.
+    ///     report(MermaidParser.diagnose(originalSource))
+    ///     if let pending = settled.pending { showStillTyping(pending.text) }
+    /// }
     /// ```
     ///
     /// What it withholds, and what it doesn't: a flowchart whose source ends
@@ -141,27 +150,40 @@ extension MermaidParser {
                 written.distance(from: written.startIndex, to: $0) + 1
             } ?? 0)
             let drawn = sourceAnalysis(written)
-            if let diagram = drawn.diagram {
-                let start = sourceIndex(line: tail.line, column: column, in: source)
-                let pending = PreviewAnalysis.Pending(
-                    text: String(source[start...]), startLine: tail.line,
-                    startUTF8Offset: source.utf8.distance(from: source.startIndex, to: start))
-                return PreviewAnalysis(verdict: .prefix, diagram: diagram, metadata: metadata,
-                                       diagnostics: drawn.notes, pending: pending)
+            guard let diagram = drawn.diagram else {
+                // The tail is known, so the full parse's diagram is not a
+                // complete answer for this text: it can draw an edge the
+                // unfinished statement carries (`A --> B & C["open` keeps
+                // `A --> B`). What the author wrote before that statement drew
+                // nothing, and refusing it is the honest verdict — the error
+                // says why nothing before the tail is drawable, the note names
+                // the line the author stopped on. When the prefix holds nothing
+                // at all (the header itself is unfinished) the reason is the
+                // whole text's: "only comments/blank lines" would describe a
+                // prefix nobody wrote.
+                var diagnostics = written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? rejection(in: normalized, edgesOverCap: analysis.edgesOverCap)
+                    : rejection(in: written, edgesOverCap: drawn.edgesOverCap)
+                diagnostics += unfinishedTailNotes(tail)
+                return PreviewAnalysis(verdict: .unsafe, diagram: nil, metadata: metadata,
+                                       diagnostics: diagnostics, pending: nil)
             }
+            let start = sourceIndex(line: tail.line, column: column, in: source)
+            let pending = PreviewAnalysis.Pending(
+                text: String(source[start...]), startLine: tail.line,
+                startUTF8Offset: source.utf8.distance(from: source.startIndex, to: start))
+            return PreviewAnalysis(verdict: .prefix, diagram: diagram, metadata: metadata,
+                                   diagnostics: drawn.notes, pending: pending)
         }
         if let diagram = analysis.diagram {
             return PreviewAnalysis(verdict: .complete, diagram: diagram, metadata: metadata,
                                    diagnostics: analysis.notes, pending: nil)
         }
-        // Nothing can be drawn: say why, then name the statement the source ends
-        // inside at its own line — the error is about the diagram, the note is
-        // about the line the author stopped on, and no note an earlier line
-        // earned is reworded to say it.
-        var diagnostics = rejection(in: normalized, edgesOverCap: analysis.edgesOverCap)
-        diagnostics += unfinishedTailNotes(tail)
+        // Nothing can be drawn and no tail is in sight: say why, in `diagnose`'s
+        // own words for this exact source.
         return PreviewAnalysis(verdict: .unsafe, diagram: nil, metadata: metadata,
-                               diagnostics: diagnostics, pending: nil)
+                               diagnostics: rejection(in: normalized, edgesOverCap: analysis.edgesOverCap),
+                               pending: nil)
     }
 
     /// A `.note` naming the statement the source ends inside, for a snapshot
@@ -200,35 +222,38 @@ extension MermaidParser {
               header.text.hasPrefix("graph") || header.text.hasPrefix("flowchart") else { return nil }
         // The source as the flowchart parsers read it: a line folds into the
         // statement whose label it leaves open, and `;` splits one line into
-        // several statements, only the last of which can still be open.
-        var statements: [(text: String, line: Int, offset: Int, unclosed: Bool)] = []
+        // several statements, only the last of which can still be open. Only
+        // that last statement can be the tail, so only it is mapped back to the
+        // line and column the author sees.
+        var last: (text: String, line: Int, offset: Int, unclosed: Bool)?
         for line in joinedFlowchartLines(content.map(\.text)) {
             let texts = flowchartStatements(line.text)
-            // Where each statement sits in the joined text, so the last one can
-            // point at the character that begins it: a statement after a `;`
-            // starts mid-line, and a folded line's later statements are found
-            // in it, in order.
+            guard let text = texts.last else { continue }
+            // Where the last statement starts in the joined text: one cursor
+            // advances from each earlier statement's end, so the scan is a
+            // single forward pass over the joined line rather than a rescan
+            // from its start for every statement — a label folded across many
+            // lines can close into a line that carries many statements.
             var cursor = line.text.startIndex
-            var offsets: [Int] = []
-            for text in texts {
-                let found = line.text.range(of: text, range: cursor..<line.text.endIndex)
-                offsets.append(line.text.distance(from: line.text.startIndex,
-                                                  to: found?.lowerBound ?? cursor))
-                cursor = found?.upperBound ?? cursor
+            var position = 0
+            for earlier in texts.dropLast() {
+                guard let found = line.text.range(of: earlier, range: cursor..<line.text.endIndex)
+                else { break }
+                position += line.text.distance(from: cursor, to: found.lowerBound) + earlier.count
+                cursor = found.upperBound
+            }
+            if let found = line.text.range(of: text, range: cursor..<line.text.endIndex) {
+                position += line.text.distance(from: cursor, to: found.lowerBound)
             }
             // The `\n`s the lexer joined across, so a position in the joined
             // text lands on the source line it was written on.
             let breaks = line.text.enumerated().compactMap { $0.element == "\n" ? $0.offset : nil }
-            for (index, text) in texts.enumerated() {
-                let position = offsets[index]
-                let folded = breaks.prefix(while: { $0 < position }).count
-                let physical = content[line.line + folded]
-                let column = folded == 0 ? position : position - (breaks[folded - 1] + 1)
-                statements.append((text: text, line: physical.line, offset: physical.offset + column,
-                                   unclosed: index == texts.count - 1 && line.unclosed))
-            }
+            let folded = breaks.prefix(while: { $0 < position }).count
+            let physical = content[line.line + folded]
+            let column = folded == 0 ? position : position - (breaks[folded - 1] + 1)
+            last = (text, physical.line, physical.offset + column, line.unclosed)
         }
-        guard let last = statements.last else { return nil }
+        guard let last else { return nil }
         // Joining sees delimiters in trailing comments (`A --> B; %% [`).
         // Confirm the opener survives statement splitting before withholding it.
         if last.unclosed, joinedFlowchartLines([last.text]).first?.unclosed == true {
@@ -264,12 +289,16 @@ extension MermaidParser {
 
     /// Whether a statement's syntax stops at a link with nothing after it — the
     /// destination is the node the link points at, so `A -->`, `A ---`,
-    /// `A -.->`, `A --o`, `A ==>` and `A -->|label|` are still waiting for one.
+    /// `A -.->`, `A --o`, `A ==>`, `A ~~~` and `A -->|label|` are still waiting
+    /// for one.
     ///
     /// Read from the masked syntax, so a link written inside a label
-    /// (`A["-->"]`) can't pass for one, and following the shapes mermaid's lexer
-    /// reads as a whole link: two or more `-`, `=` or `.` with a head (`-->`,
-    /// `-.->`, `==o`), or three or more on their own (`---`, `===`, `-.-`).
+    /// (`A["-->"]`) can't pass for one, and following the shapes the parser's
+    /// own `linkPattern` reads as a whole link: solid (`--`, `---`, `--x`),
+    /// thick (`==`, `===`, `==>`), dotted (`-.-`, `-.->`, `-..->`) and
+    /// invisible (`~~~`). A run of link characters that is none of those —
+    /// `..-`, `-=-` — is malformed rather than unfinished, so it is left to the
+    /// diagnosis the parser already has for it.
     private static func endsInBareLink(_ syntax: [Character]) -> Bool {
         var end = syntax.count
         func trimTrailingBlanks() {
@@ -292,11 +321,21 @@ extension MermaidParser {
             head = true
             end -= 1
         }
-        var run = 0
-        while end > 0, ["-", "=", "."].contains(syntax[end - 1]) {
-            end -= 1
-            run += 1
+        let bodyEnd = end
+        while end > 0, ["-", "=", "."].contains(syntax[end - 1]) { end -= 1 }
+        let body = syntax[end..<bodyEnd]
+        guard !body.isEmpty else { return false }
+        let marks = Set(body)
+        // Solid and thick bodies are one repeated character: two or more with a
+        // head (`-->`, `==o`), three or more without (`---`, `===`).
+        if marks == ["-"] || marks == ["="] {
+            return head ? body.count >= 2 : body.count >= 3
         }
-        return run >= 2 && (head || run >= 3)
+        // Dotted is the one body that mixes marks, and it opens with a `-`: one
+        // or more dots between two of them (`-.-`, `-..->`). A run like `..-`
+        // is not a link the parser reads, so it isn't a link waiting either.
+        return body.count >= 3 && marks == ["-", "."]
+            && body.first == "-" && body.last == "-"
+            && body.dropFirst().dropLast().allSatisfy { $0 == "." }
     }
 }

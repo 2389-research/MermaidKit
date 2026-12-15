@@ -592,8 +592,12 @@ public enum MermaidParser {
             case .statement:
                 if blank, c == "%", i + 1 < chars.count, chars[i + 1] == "%" {
                     i = chars.count     // a comment: the rest of the line
-                    current = ""
-                    syntax = ""
+                    // A line that isn't split here keeps what its statements
+                    // already wrote; the split pass drops the comment again.
+                    if splitting {
+                        current = ""
+                        syntax = ""
+                    }
                     continue
                 }
                 switch c {
@@ -611,6 +615,18 @@ public enum MermaidParser {
                         blank = true
                         styled = nil
                         i += 1
+                        continue
+                    }
+                    if !entity {
+                        // A `;` ends a statement even on a line this pass
+                        // doesn't split: what follows it starts a new one, so a
+                        // trailing comment after it (`A --> B; %% [`) is a
+                        // comment rather than label text that folds the next
+                        // line in. The `;` stays in the line's text for the
+                        // split pass that reads it later.
+                        take(";", visible: true)
+                        i += 1
+                        blank = true
                         continue
                     }
                 case "\"": mode = .string(returnTo: nil)

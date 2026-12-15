@@ -628,10 +628,11 @@ final class PreviewSnapshotRegressionTests: XCTestCase {
 
     /// A withheld tail can carry an edge the full text is over the cap for, so
     /// the prefix is analysed even when the full parse tripped `maxEdges`. The
-    /// tail `Z --> Q["open` still reads `Z --> Q`: the source is one edge past
-    /// the cap, and the prefix before the tail — the whole drawable chart — is
-    /// exactly at it. Skipping that prefix because the full parse failed would
-    /// refuse a snapshot that has something to draw.
+    /// tail `Z --> Q & R["open` still reads `Z --> Q`: the full parse keeps that
+    /// edge and sets the unclosed `R` aside, so the source is one edge past the
+    /// cap exactly as `diagnose` says, while the prefix before the tail — the
+    /// whole drawable chart — is exactly at it. Skipping that prefix because the
+    /// full parse failed would refuse a snapshot that has something to draw.
     func testATailOverTheEdgeCapStillYieldsItsDrawablePrefix() throws {
         let atCap = "flowchart TD\n"
             + (0..<MermaidParser.maxEdges).map { "A --> B\($0)" }.joined(separator: "\n")
@@ -645,13 +646,48 @@ final class PreviewSnapshotRegressionTests: XCTestCase {
                        "flowchart has \(MermaidParser.maxEdges + 1) edges; the cap is \(MermaidParser.maxEdges) (MermaidParser.maxEdges)")
 
         // Unfinished, that same edge is withheld with the statement it belongs
-        // to, and the chart under it draws.
-        let source = atCap + "\nZ --> Q[\"open\nmore"
+        // to: the full parse of the unfinished input keeps `Z --> Q` and sets
+        // the unclosed `R` aside, so it is one edge over the cap — the cap error
+        // the stream-end report has to carry — and the chart under the tail
+        // still draws.
+        let source = atCap + "\nZ --> Q & R[\"open\nmore"
+        XCTAssertEqual(MermaidParser.diagnose(source).map(\.message), [
+            "flowchart has \(MermaidParser.maxEdges + 1) edges; the cap is \(MermaidParser.maxEdges) (MermaidParser.maxEdges)",
+        ])
         let analysis = MermaidParser.analyzePreview(source)
         XCTAssertEqual(analysis.verdict, .prefix)
         XCTAssertEqual(edges(analysis.diagram).count, MermaidParser.maxEdges)
         let pending = try XCTUnwrap(analysis.pending)
-        XCTAssertEqual(pending.text, "Z --> Q[\"open\nmore")
+        XCTAssertEqual(pending.text, "Z --> Q & R[\"open\nmore")
         XCTAssertEqual(pending.startLine, MermaidParser.maxEdges + 2)
+    }
+
+    /// A trailing comment between two statements is a comment: the unfinished
+    /// statement after it is still the snapshot's tail at its own line, and what
+    /// the comment's delimiters can't do is fold the next line into the
+    /// statement before them.
+    func testATrailingCommentDoesNotHideTheNextUnfinishedStatement() throws {
+        let source = "flowchart TD\nA --> B; %% [\nB --> C\nC -->"
+        assertSnapshotStandsAlone(source)
+
+        let analysis = MermaidParser.analyzePreview(source)
+        XCTAssertEqual(analysis.verdict, .prefix)
+        XCTAssertEqual(edges(analysis.diagram), ["A->B", "B->C"])
+        XCTAssertEqual(try XCTUnwrap(analysis.pending).startLine, 4)
+    }
+
+    /// A known tail whose prefix draws nothing keeps the earlier frame and says
+    /// why: the full parse can still draw the edge the unfinished statement
+    /// carries, and presenting that whole diagram as `.complete` would show
+    /// text the author hasn't finished.
+    func testATailOverNothingDrawableSaysWhyInsteadOfDrawingTheWholeParse() throws {
+        let source = "flowchart TD\n@@@\nA --> B & C[\"open"
+        assertSnapshotStandsAlone(source)
+
+        let analysis = MermaidParser.analyzePreview(source)
+        XCTAssertEqual(analysis.verdict, .unsafe)
+        XCTAssertNil(analysis.diagram)
+        XCTAssertEqual(analysis.diagnostics.map(\.severity), [.error, .note])
+        XCTAssertEqual(try XCTUnwrap(analysis.diagnostics.last).line, 3)
     }
 }
