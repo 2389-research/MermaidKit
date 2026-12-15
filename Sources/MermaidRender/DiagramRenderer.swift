@@ -353,8 +353,11 @@ enum DiagramRenderer {
 
     /// Linux raster backend for an already-parsed diagram (the DOT/terminal
     /// path) — same Cairo pipeline as the source-string entry, no Mermaid parse.
+    /// `metadata` restores the caption (`title`) and accessibility statements a
+    /// source parse would have supplied; empty metadata is the bare model.
     static func renderImage(diagram: MermaidDiagram, title: String?,
-                            theme: DiagramTheme, spacing: DiagramSpacing = .regular) -> PlatformImage? {
+                            theme: DiagramTheme, spacing: DiagramSpacing = .regular,
+                            metadata: DiagramMetadata = DiagramMetadata()) -> PlatformImage? {
         let (size, edgePolylines, draw) = captionedPlan(
             renderPlan(for: diagram, theme: theme, spacing: spacing),
             caption: title, diagram: diagram, theme: theme, textScale: spacing.textScale)
@@ -375,7 +378,7 @@ enum DiagramRenderer {
         draw(context)
         context.restoreGState()
         var image = PlatformImage(surface: surface, size: canvasSize)
-        image.accessibilityDescription = MermaidAltText.describe(diagram)
+        image.accessibilityDescription = MermaidAltText.describe(diagram, metadata: metadata)
         return image
     }
     #endif
@@ -384,8 +387,11 @@ enum DiagramRenderer {
     /// Rasterizes an already-parsed diagram (no Mermaid parse, no cache) to a
     /// native image, sharing the exact `renderPlan`/`captionedPlan`/`paddedCanvas`
     /// pipeline used for a Mermaid source. The DOT/terminal render path.
+    /// `metadata` restores the caption (`title`) and accessibility statements a
+    /// source parse would have supplied; empty metadata is the bare model.
     static func image(for diagram: MermaidDiagram, title: String?,
-                      theme: DiagramTheme, spacing: DiagramSpacing = .regular) -> PlatformImage? {
+                      theme: DiagramTheme, spacing: DiagramSpacing = .regular,
+                      metadata: DiagramMetadata = DiagramMetadata()) -> PlatformImage? {
         let (size, edgePolylines, draw) = captionedPlan(
             renderPlan(for: diagram, theme: theme, spacing: spacing),
             caption: title, diagram: diagram, theme: theme, textScale: spacing.textScale)
@@ -399,7 +405,7 @@ enum DiagramRenderer {
             if let appearance { appearance.performAsCurrentDrawingAppearance(render) } else { render() }
             return true
         }
-        image.accessibilityDescription = MermaidAltText.describe(diagram)
+        image.accessibilityDescription = MermaidAltText.describe(diagram, metadata: metadata)
         #else
         let traits = UITraitCollection(userInterfaceStyle: theme.prefersDark ? .dark : .light)
         var format = UIGraphicsImageRendererFormat.preferred()

@@ -99,15 +99,58 @@ public enum MermaidRenderer {
         return encodePNG(img)
     }
 
+    /// Renders an already-parsed diagram off the calling thread — the async twin
+    /// of ``image(diagram:theme:spacing:metadata:)``, for a host that holds a
+    /// model (from `MermaidParser` or a non-Mermaid front-end) and would
+    /// otherwise have to reconstruct Mermaid source to reach
+    /// ``renderImage(source:theme:spacing:)``. Same detached render,
+    /// cancellation and nil-on-failure behavior as that path; uncached, since a
+    /// bare model has no source string to key a cache on.
+    ///
+    /// `metadata` is how a host carries the front-matter `title:` (drawn as the
+    /// caption band) and the `accTitle:`/`accDescr:` accessibility statements it
+    /// already extracted — pass what `parseWithMetadata` or
+    /// `MermaidParser.metadata(in:)` returned. A bare model (default metadata)
+    /// draws no caption and is labelled with the generated structural
+    /// description alone, exactly like ``image(diagram:theme:spacing:metadata:)``.
+    public static func renderImage(diagram: MermaidDiagram, theme: DiagramTheme,
+                                   spacing: DiagramSpacing = .regular,
+                                   metadata: DiagramMetadata = DiagramMetadata()) async
+        -> sending PlatformImage? {
+        // Same transfer box as the source path: NSImage isn't Sendable, and the
+        // image here is freshly rendered in this task, so the box holds the
+        // only reference.
+        struct Transfer: @unchecked Sendable { let image: PlatformImage? }
+        let task = Task.detached(priority: .userInitiated) { () -> Transfer in
+            guard !Task.isCancelled else { return Transfer(image: nil) }
+            return Transfer(image: image(diagram: diagram, theme: theme,
+                                         spacing: spacing, metadata: metadata))
+        }
+        return await withTaskCancellationHandler {
+            await task.value.image
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     /// Renders an already-parsed diagram (e.g. from `DOTParser`) to a native
     /// image, bypassing the Mermaid parser so a non-Mermaid front-end reuses the
     /// exact same layout/draw pipeline. Uncached (no source string to key on).
+    ///
+    /// `metadata` restores what a source parse would have extracted: its `title`
+    /// becomes the caption band (unless the dialect draws its own title) and its
+    /// `accTitle:`/`accDescr:` lead the image's accessibility description. A
+    /// bare model — the default — draws no caption and is described by its
+    /// generated structural narration alone.
     public static func image(diagram: MermaidDiagram, theme: DiagramTheme,
-                             spacing: DiagramSpacing = .regular) -> PlatformImage? {
+                             spacing: DiagramSpacing = .regular,
+                             metadata: DiagramMetadata = DiagramMetadata()) -> PlatformImage? {
         #if canImport(AppKit) || canImport(UIKit)
-        return DiagramRenderer.image(for: diagram, title: nil, theme: theme, spacing: spacing)
+        return DiagramRenderer.image(for: diagram, title: metadata.title, theme: theme,
+                                     spacing: spacing, metadata: metadata)
         #elseif canImport(SilicaCairo)
-        return DiagramRenderer.renderImage(diagram: diagram, title: nil, theme: theme, spacing: spacing)
+        return DiagramRenderer.renderImage(diagram: diagram, title: metadata.title, theme: theme,
+                                           spacing: spacing, metadata: metadata)
         #else
         return nil
         #endif
