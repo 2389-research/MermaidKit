@@ -1,0 +1,97 @@
+name: Set up the Swift 6.2 toolchain on Windows
+description: >-
+  Install the official Swift 6.2 Windows toolchain from swift.org and export the
+  environment it needs (PATH, SDKROOT) to the rest of the job.
+
+# The Windows runner image ships no Swift, so every Windows job installs it.
+# compnerd/gha-setup-swift does the same install but pulls in Node 20 sub-actions
+# (upload-artifact@v4 for the installer log, gha-setup-vsdevenv); this project
+# retired Node 20, so the install is spelled out here instead — the same
+# swift.org installer, signature checked, run quietly, its environment
+# re-exported. Both workflows that build on Windows call this action, so the
+# install has one spelling.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Swift 6.2 (swift.org installer)
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+        $url = 'https://download.swift.org/swift-6.2-release/windows10/swift-6.2-RELEASE/swift-6.2-RELEASE-windows10.exe'
+        $build = '6.2-RELEASE'
+        $installer = Join-Path $env:RUNNER_TEMP 'swift-installer.exe'
+        $log = Join-Path $env:RUNNER_TEMP 'swift-install.log'
+
+        Write-Host "Downloading $url"
+        Invoke-WebRequest -Uri $url -OutFile $installer -MaximumRetryCount 3 -RetryIntervalSec 10
+
+        # swift.org publishes no checksum beside the Windows bundle, so the signed
+        # installer IS the integrity check: a truncated or substituted download
+        # fails Authenticode (swift.org's Windows installers are signed by Apple
+        # Inc., the Swift project's publisher) instead of running.
+        $signature = Get-AuthenticodeSignature -FilePath $installer
+        Write-Host "installer signer: $($signature.SignerCertificate.Subject)"
+        if ($signature.Status -ne 'Valid') {
+          throw "Refusing to run the Swift installer: Authenticode status $($signature.Status) ($($signature.StatusMessage)), signer $($signature.SignerCertificate.Subject)"
+        }
+        if ($signature.SignerCertificate.Subject -notmatch 'O=Apple Inc\.') {
+          throw "Refusing to run the Swift installer: signed by $($signature.SignerCertificate.Subject), not Apple Inc."
+        }
+
+        # 0 = installed; 3010 = installed, a reboot is pending (a toolchain
+        # doesn't need one). Anything else keeps the installer's own log for the
+        # failure report, then fails the step.
+        $process = Start-Process -FilePath $installer -ArgumentList '/quiet', '/log', "`"$log`"" -Wait -PassThru -Verb RunAs
+        switch ($process.ExitCode) {
+          0 { Write-Host 'Swift toolchain installed' }
+          3010 { Write-Host '::notice::Swift toolchain installed; a reboot is pending' }
+          default {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 100 }
+            throw "Swift installer exited $($process.ExitCode); its log is $log"
+          }
+        }
+        Remove-Item -LiteralPath $installer -Force
+
+        # The installer writes PATH and SDKROOT at machine/user scope, which a
+        # running process can't see: re-read them and hand them to later steps.
+        $installedPath = @(
+          [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          [Environment]::GetEnvironmentVariable('Path', 'User')
+        ) -join ';'
+        $pathEntries = @($installedPath -split ';' | Where-Object { $_ } | Select-Object -Unique)
+        # GITHUB_PATH prepends each line, so write the entries reversed to keep
+        # the installer's order.
+        [array]::Reverse($pathEntries)
+        $pathEntries | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+        $sdkroot = @('Machine', 'User') |
+          ForEach-Object { [Environment]::GetEnvironmentVariable('SDKROOT', $_) } |
+          Where-Object { $_ } | Select-Object -First 1
+        if (-not $sdkroot) { throw 'The Swift installer set no SDKROOT; the driver cannot find the Windows SDK' }
+        "SDKROOT=$sdkroot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        $env:SDKROOT = $sdkroot
+
+        # Prove this step's own environment works, and that the toolchain is the
+        # release we asked for rather than a leftover one.
+        $mergedPath = @($env:Path, $installedPath) -join ';'
+        $env:Path = ($mergedPath -split ';' | Where-Object { $_ } | Select-Object -Unique) -join ';'
+        $reported = swift --version 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0 -or -not $reported.Trim()) { throw "swift --version failed: $reported" }
+        $expected = "Swift version $($build -replace '-.*$', '')"
+        $pattern = [regex]::Escape($expected)
+        if ($reported -notmatch $pattern) {
+          throw "Expected $expected from $url; got: $($reported.Trim())"
+        }
+        Write-Host $reported.Trim()
+
+    # Same intent as the action's own log upload, on a Node 24 action: the
+    # installer's log outlives the job when the install fails.
+    - name: Keep the installer log if the install failed
+      if: failure()
+      uses: actions/upload-artifact@v7
+      with:
+        name: swift-installer-logs
+        path: ${{ runner.temp }}/swift-install.log
+        if-no-files-found: ignore
