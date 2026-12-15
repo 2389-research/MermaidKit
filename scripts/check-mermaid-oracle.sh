@@ -12,6 +12,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tool=tools/mermaid-oracle
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+# The project pins Node 22 (root .node-version, and `engines` in
+# tools/mermaid-oracle/package.json). npm treats an engines mismatch as a
+# warning, so say it out loud here instead: mermaid.js only ever gets compared
+# on the runtime CI uses.
+node_major="$(node -p 'process.versions.node.split(".")[0]')"
+if [ "$node_major" != "22" ]; then
+  echo "check-mermaid-oracle: needs Node 22 (the project pin in .node-version); this shell has $(node --version)." >&2
+  exit 1
+fi
 # Reinstall whenever node_modules doesn't match the lockfile (stale, partial, or absent).
 lock="$(shasum -a 256 "$tool/package-lock.json" | cut -d' ' -f1)"
 if [ "$(cat "$tool/node_modules/.oracle-lock" 2>/dev/null)" != "$lock" ]; then

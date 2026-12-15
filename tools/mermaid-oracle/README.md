@@ -20,6 +20,13 @@ seed. They combine every construct the parser reads with the characters that
 have broken it (`; | # & < > " ( ) [ ] { } : @ % ~`), in node labels, edge
 labels and inline link text, joined by newlines or `;`.
 
+**Node 22.** The oracle runs mermaid.js under Node 22: the repo pins it once in
+the root `.node-version` (CI installs it with `actions/setup-node`
+`node-version-file`), and `package.json` declares `engines.node: "22.x"`. npm
+only warns on an engines mismatch, so the script itself refuses any other major
+— `nvm use` / your version manager reads `.node-version`. The `engines` floors
+inside `node_modules` are dependency metadata, not this project's runtime pin.
+
 **Sentinels** (`sentinels.json`) open the corpus: charts both parsers must
 read, and read alike. If one doesn't, the run stops (exit 2) and blames the
 harness, so a mermaid that can't load can't pass as every chart "lenient".

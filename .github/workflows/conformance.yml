@@ -24,7 +24,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Select newest Xcode 26
@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 15
     container: swift:6.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: ./scripts/check-conformance.sh "$MMK_CONFORMANCE_REF"
@@ -48,7 +48,7 @@ jobs:
     timeout-minutes: 20
     container: swift:6.3.3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install the Swift WebAssembly SDK
@@ -64,14 +64,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install Swift toolchain
-        uses: compnerd/gha-setup-swift@main
-        with:
-          branch: swift-6.2-release
-          tag: 6.2-RELEASE
+      - uses: ./.github/actions/setup-swift-windows
       - name: Run conformance harness
         shell: bash
         run: ./scripts/check-conformance.sh "$MMK_CONFORMANCE_REF"
