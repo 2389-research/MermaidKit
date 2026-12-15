@@ -521,10 +521,11 @@ the WebAssembly build
 - `MermaidParser.analyzePreview(_:)` — one stateless pass over the text a host
   has *right now* (a Markdown block still being typed, say), returning a
   `PreviewAnalysis`: the parsed diagram when there is one, the source's
-  metadata even when there isn't, the diagnostics of that same parse, and —
-  for a flowchart — the line a half-typed last statement starts on. Nothing is
-  remembered between calls, so appends, edits, deletions and pastes all need
-  is the current string.
+  metadata even when there isn't, the diagnostics of that same parse and, for
+  a flowchart whose last statement is still arriving, a `.prefix` verdict with
+  the tail it withheld (`pending`: its text, line and offset, exactly as
+  written). Nothing is remembered between calls, so appends, edits, deletions
+  and pastes all need is the current string.
 
 ## Documentation
 

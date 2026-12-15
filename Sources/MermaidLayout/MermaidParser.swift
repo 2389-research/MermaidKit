@@ -170,8 +170,11 @@ public enum MermaidParser {
         /// `diagram` nil.
         var edgesOverCap: Int?
         /// The body's statement lines — blank lines and `%%` comments dropped,
-        /// each trimmed — with the 1-based line each has in the source.
-        var content: [(text: String, line: Int)]
+        /// each trimmed — with the 1-based line each has in the source and the
+        /// character offset of its first non-whitespace character, so a
+        /// statement can be pointed at in the source as written (a preview's
+        /// `Pending` tail is an exact suffix of it).
+        var content: [(text: String, line: Int, offset: Int)]
     }
 
     static func sourceAnalysis(_ source: String) -> SourceAnalysis {
@@ -181,11 +184,30 @@ public enum MermaidParser {
         // removes `accTitle:`/`accDescr:` statements so no dialect ever sees
         // them as content (they read back via the returned metadata).
         let (lines, metadata) = strippingMetadata(from: source)
+        // Where each source line starts, in characters: `strippingMetadata`
+        // keeps a body line's own number, so this turns that number and the
+        // line's leading whitespace into an offset into `source`.
+        var lineStarts: [Int] = []
+        var lineStart = 0
+        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            lineStarts.append(lineStart)
+            lineStart += line.count + 1
+        }
         // A body line keeps the number it has in the source, so a note about it
         // points at the line the author sees, front matter and blank lines and
         // all.
         let content = lines
-            .map { (text: String($0.text).trimmingCharacters(in: .whitespaces), line: $0.line) }
+            .map { line -> (text: String, line: Int, offset: Int) in
+                let written = line.text
+                let text = String(written).trimmingCharacters(in: .whitespaces)
+                // Only the leading whitespace is trimmed off the front, so the
+                // offset that is left points at `text`'s first character.
+                let lead = written.prefix {
+                    $0.unicodeScalars.allSatisfy(CharacterSet.whitespaces.contains)
+                }.count
+                return (text: text, line: line.line,
+                        offset: lineStarts[line.line - 1] + lead)
+            }
             .filter { !$0.text.isEmpty && !$0.text.hasPrefix("%%") }
         // The stripped body whole, which the indentation-significant types
         // (mindmap, kanban, treeView, ishikawa, treemap) re-read.
@@ -211,7 +233,7 @@ public enum MermaidParser {
     /// is its statement lines with the 1-based line each has in the source;
     /// `source` is the stripped body whole, for the types that re-read it.
     private static func parseBody(
-        _ source: String, _ content: [(text: String, line: Int)]
+        _ source: String, _ content: [(text: String, line: Int, offset: Int)]
     ) -> BodyParse {
         let lines = content.map(\.text)
         guard let header = content.first else { return BodyParse() }

@@ -1,19 +1,19 @@
 import XCTest
 @testable import MermaidLayout
 
-/// #151: `MermaidParser.analyzePreview(_:)` — one stateless pass that answers
-/// "what can I draw from exactly this text, and what did the parser set aside"
-/// for a host that may still be typing. The semantics it implements are pinned
-/// in `docs/notes/preview-semantics.md`; the behavior it must not disturb is
+/// #151/#152: `MermaidParser.analyzePreview(_:)` — one stateless pass that
+/// answers "what can I draw from exactly this text, what did the parser set
+/// aside, and which trailing statement did it withhold" for a host that may
+/// still be typing. The semantics it implements are pinned in
+/// `docs/notes/preview-semantics.md`; the behavior it must not disturb is
 /// pinned by `PreviewSemanticsCharacterizationTests`.
 final class PreviewAnalysisTests: XCTestCase {
 
-    /// Sources that draw something. The dangling ones keep a `.note` (they are
-    /// `.complete` for now — see `testDanglingTailIsNotedButNotYetWithheld`).
+    /// Sources that draw something, and withhold nothing. Unfinished flowchart
+    /// tails are not among them: those are `.prefix` (see `pendingFixtures`).
     private let drawingFixtures: [String] = [
         "flowchart TD\nA --> B\n",
         "flowchart TD\nA --> B\nB --> C",
-        "flowchart TD\nA --> B\nB -->",
         "flowchart TD\n",
         "flowchart TD\n%% a comment\nA --> B\nclassDef hot fill:#f96\nclass A hot\n",
         "---\ntitle: Hello\n---\nflowchart TD\nA --> B\n",
@@ -25,6 +25,29 @@ final class PreviewAnalysisTests: XCTestCase {
         "pie\n\"a\": 1\n\"b\": -2\n",
         "mindmap\n  root\n    child\n",
         "block-beta\n  columns 2\n  a b\n",
+    ]
+
+    /// Sources that end inside a flowchart statement the lexer can see has not
+    /// reached a boundary: `.prefix`, with the tail handed back as an exact
+    /// suffix of the input.
+    private let pendingFixtures: [String] = [
+        "flowchart TD\nA --> B\nB -->",
+        "flowchart TD\nA --> B\nB -->\n",
+        "flowchart TD\nA -->",
+        "flowchart TD\nA --> B\nB --> C\nB -->|",
+        "flowchart TD\nA[\"Ti",
+        "flowchart TD\nA -->|lab",
+        "flowchart TD\nA -- text",
+        "flowchart TD\nA[\"Hello] --> B\nB -->",
+        "---\ntitle: Hello\n---\nflowchart TD\nA --> B\nB -->",
+        "flowchart TD\naccTitle: Acc\nA --> B\nB -->",
+        "flowchart TD\r\nA --> B\r\nB -->",
+        "flowchart TD\n  A --> B\n  B -->",
+        "flowchart TD\nA --> B; B -->",
+        "flowchart TD\nA --> B\n%% a comment\nB -->",
+        "flowchart TD\nA --> B\n\nB -->",
+        "flowchart TD\nA[\"one\n\ntwo\"] --> B\nB -->",
+        "flowchart TD\nA[\"节点\"] --> B; 节点 -->",
     ]
 
     /// Sources nothing can be drawn from, whose diagnostics are exactly
@@ -39,6 +62,16 @@ final class PreviewAnalysisTests: XCTestCase {
         String(repeating: "flowchart TD\n", count: 5_000),
         "flowchart TD\n" + (0...MermaidParser.maxEdges).map { "A --> B\($0)" }.joined(separator: "\n"),
     ]
+
+    /// The 1-based line the byte at `offset` falls on, counting `\r\n`, `\r`
+    /// and `\n` each as one break — what the author sees.
+    private func line(containingUTF8Offset offset: Int, of source: String) -> Int {
+        var line = 1
+        for character in String(decoding: source.utf8.prefix(offset), as: UTF8.self) {
+            if character == "\r\n" || character == "\r" || character == "\n" { line += 1 }
+        }
+        return line
+    }
 
     private func edges(_ diagram: MermaidDiagram?) -> [String] {
         guard case .flowchart(let chart)? = diagram else { return [] }
@@ -95,7 +128,7 @@ final class PreviewAnalysisTests: XCTestCase {
     /// when nothing is safe, a diagram whenever a verdict draws, and no tail
     /// without the verdict that withholds one.
     func testVerdictDiagramAndPendingAlwaysAgree() {
-        for source in drawingFixtures + rejectedFixtures {
+        for source in drawingFixtures + pendingFixtures + rejectedFixtures {
             let analysis = MermaidParser.analyzePreview(source)
             XCTAssertEqual(analysis.verdict == .unsafe, analysis.diagram == nil, source)
             XCTAssertEqual(analysis.verdict == .prefix, analysis.pending != nil, source)
@@ -105,53 +138,86 @@ final class PreviewAnalysisTests: XCTestCase {
         }
     }
 
+    /// `pending.text` is the source's suffix byte for byte: nothing trimmed,
+    /// re-wrapped or synthesized, so a host can keep its own indentation and
+    /// show the tail as the author wrote it.
+    func testPendingIsAnExactSuffixOfTheInput() throws {
+        for source in pendingFixtures {
+            let pending = try XCTUnwrap(MermaidParser.analyzePreview(source).pending, source)
+            let start = source.utf8.index(source.utf8.startIndex, offsetBy: pending.startUTF8Offset)
+            XCTAssertEqual(String(decoding: source.utf8[start...], as: UTF8.self), pending.text, source)
+            XCTAssertEqual(source.utf8.count,
+                           pending.startUTF8Offset + pending.text.utf8.count, source)
+            XCTAssertEqual(pending.startLine, line(containingUTF8Offset: pending.startUTF8Offset, of: source),
+                           source)
+            XCTAssertFalse(pending.text.isEmpty, source)
+            XCTAssertFalse(pending.text.first!.isWhitespace,
+                           "\(source): a tail starts at its first non-whitespace character")
+        }
+    }
+
     // MARK: The #148 release-check stream, through the snapshot
 
+    /// The epic's release check, chunk by chunk: `flowchart TD\nA --> B\n` + `B -->`
+    /// + ` C\n`. The earlier preview survives the partial update, the second edge
+    /// appears when its destination arrives, and the final path is the ordinary
+    /// full analysis of the whole text.
     func testTheReleaseCheckStreamDrawsEachChunkAsItArrives() throws {
         let first = "flowchart TD\nA --> B\n"
-        let full = first + "B -->" + " C\n"
+        let typing = first + "B -->"
+        let full = typing + " C\n"
 
         let firstSnapshot = MermaidParser.analyzePreview(first)
         XCTAssertEqual(firstSnapshot.verdict, .complete)
         XCTAssertEqual(edges(firstSnapshot.diagram), ["A->B"])
         XCTAssertEqual(firstSnapshot.diagnostics, [])
 
+        let typingSnapshot = MermaidParser.analyzePreview(typing)
+        XCTAssertEqual(typingSnapshot.verdict, .prefix)
+        XCTAssertEqual(edges(typingSnapshot.diagram), ["A->B"], "the earlier preview survives")
+        XCTAssertEqual(typingSnapshot.diagnostics, [])
+        let pending = try XCTUnwrap(typingSnapshot.pending)
+        XCTAssertEqual(pending.text, "B -->")
+        XCTAssertEqual(pending.startLine, 3)
+
         let fullSnapshot = MermaidParser.analyzePreview(full)
         XCTAssertEqual(fullSnapshot.verdict, .complete)
         XCTAssertEqual(edges(fullSnapshot.diagram), ["A->B", "B->C"])
         XCTAssertEqual(fullSnapshot.diagnostics, [])
+        XCTAssertNil(fullSnapshot.pending)
     }
 
-    /// The half-typed second edge keeps the first on screen and says so: the
-    /// earlier prefix comes back with a `.note` at the line still arriving, never
-    /// as a clean diagram. Withholding the tail is the next step of this
-    /// milestone; this pins what a host sees until then.
-    func testDanglingTailIsNotedButNotYetWithheld() throws {
+    /// The half-typed second edge keeps the first drawable and hands the tail
+    /// back unchanged: the prefix never comes back as a successful result for
+    /// the text as it stands.
+    func testADanglingTailIsWithheldWithTheEarlierEdges() throws {
         for source in ["flowchart TD\nA --> B\nB -->", "flowchart TD\nA --> B\nB -->\n"] {
             let analysis = MermaidParser.analyzePreview(source)
-            XCTAssertEqual(analysis.verdict, .complete, source)
+            XCTAssertEqual(analysis.verdict, .prefix, source)
             XCTAssertEqual(edges(analysis.diagram), ["A->B"], source)
-            XCTAssertEqual(analysis.diagnostics, [
-                .init(severity: .note, line: 3,
-                      message: "couldn't read 'B -->'; left out of the diagram"),
-            ], source)
-            XCTAssertNil(analysis.pending, source)
+            XCTAssertEqual(analysis.diagnostics, [], source)
+            let pending = try XCTUnwrap(analysis.pending, source)
+            XCTAssertEqual(pending.text, source.hasSuffix("\n") ? "B -->\n" : "B -->", source)
+            XCTAssertEqual(pending.startLine, 3, source)
+            XCTAssertEqual(pending.startUTF8Offset, "flowchart TD\nA --> B\n".utf8.count, source)
         }
     }
 
-    /// A note keeps the line number the author sees, behind front matter and
-    /// beside a stripped `accTitle:`.
-    func testNotesKeepTheirOriginalLineNumbers() {
+    /// The tail keeps the line and column the author sees, behind front matter
+    /// and beside a stripped `accTitle:`.
+    func testTheTailKeepsItsOriginalLineNumber() throws {
         let frontMatter = "---\ntitle: Hello\n---\nflowchart TD\nA --> B\nB -->"
         let analysis = MermaidParser.analyzePreview(frontMatter)
         XCTAssertEqual(analysis.metadata.title, "Hello")
-        XCTAssertEqual(analysis.diagnostics.map(\.line), [6])
-        XCTAssertEqual(analysis.diagnostics, MermaidParser.diagnose(frontMatter))
+        XCTAssertEqual(edges(analysis.diagram), ["A->B"])
+        XCTAssertEqual(try XCTUnwrap(analysis.pending).startLine, 6)
+        XCTAssertEqual(analysis.diagnostics, MermaidParser.diagnose("---\ntitle: Hello\n---\nflowchart TD\nA --> B\n"))
 
         let accessibility = "flowchart TD\naccTitle: Acc\nA --> B\nB -->"
-        let withoutTitle = MermaidParser.analyzePreview(accessibility)
-        XCTAssertEqual(withoutTitle.metadata.accessibilityTitle, "Acc")
-        XCTAssertEqual(withoutTitle.diagnostics.map(\.line), [4])
+        let withTitle = MermaidParser.analyzePreview(accessibility)
+        XCTAssertEqual(withTitle.metadata.accessibilityTitle, "Acc")
+        XCTAssertEqual(try XCTUnwrap(withTitle.pending).startLine, 4)
+        XCTAssertEqual(edges(withTitle.diagram), ["A->B"])
     }
 
     /// The final source's last line arrives complete without a terminator, so
@@ -163,81 +229,129 @@ final class PreviewAnalysisTests: XCTestCase {
         XCTAssertEqual(analysis.diagnostics, [])
     }
 
-    /// A malformed final line is not a tail: the earlier edges stand and the
-    /// line is named as unreadable, exactly as `diagnose` names it.
+    /// A malformed final line is not a tail: it is unreadable rather than
+    /// unfinished, so the earlier edges stand and the line is named exactly as
+    /// `diagnose` names it.
     func testAMalformedFinalLineKeepsTheLastGoodEdges() {
-        let analysis = MermaidParser.analyzePreview("flowchart TD\nA --> B\nB --> C\nB -->|")
+        let source = "flowchart TD\nA --> B\nB --> C\n@@@"
+        let analysis = MermaidParser.analyzePreview(source)
+        XCTAssertEqual(analysis.verdict, .complete)
         XCTAssertEqual(edges(analysis.diagram), ["A->B", "B->C"])
-        XCTAssertEqual(analysis.diagnostics, [
-            .init(severity: .note, line: 4,
-                  message: "couldn't read 'B -->|'; left out of the diagram"),
-        ])
+        XCTAssertEqual(analysis.diagnostics, MermaidParser.diagnose(source))
+        XCTAssertEqual(analysis.diagnostics.map(\.line), [4])
+        XCTAssertNil(analysis.pending)
     }
 
-    // MARK: Naming the statement the source ends inside
+    // MARK: Withholding the statement the source ends inside
 
-    /// Nothing drawable, and the line the author stopped on is named beside the
-    /// error — the cliff `diagnose` alone leaves (a header-line error that never
-    /// mentions the unfinished statement).
-    func testAnUnsafeSnapshotNamesTheUnfinishedStatementAtItsOwnLine() {
-        let analysis = MermaidParser.analyzePreview("flowchart TD\nA -->")
+    /// Nothing can be drawn and the line the author stopped on is named beside
+    /// the reason: a cap the prefix trips is reported, never hidden behind a
+    /// truncated preview.
+    func testAnUnsafeSnapshotNamesTheUnfinishedStatementBesideTheReason() {
+        let wide = "flowchart TD\n"
+            + (0...MermaidParser.maxEdges).map { "A --> B\($0)" }.joined(separator: "\n") + "\nA -->"
+        let analysis = MermaidParser.analyzePreview(wide)
         XCTAssertEqual(analysis.verdict, .unsafe)
         XCTAssertNil(analysis.diagram)
-        XCTAssertEqual(analysis.diagnostics.count, 2)
-        XCTAssertEqual(analysis.diagnostics[0], MermaidParser.diagnose("flowchart TD\nA -->")[0])
-        XCTAssertEqual(analysis.diagnostics[0].severity, .error)
+        XCTAssertNil(analysis.pending)
+        XCTAssertEqual(analysis.diagnostics.map(\.severity), [.error, .note])
+        XCTAssertEqual(analysis.diagnostics[0].message,
+                       "flowchart has \(MermaidParser.maxEdges + 1) edges; the cap is \(MermaidParser.maxEdges) (MermaidParser.maxEdges)")
         XCTAssertEqual(analysis.diagnostics[1], .init(
-            severity: .note, line: 2,
+            severity: .note, line: MermaidParser.maxEdges + 3,
             message: "unfinished statement 'A -->'; the source ends before it does"))
     }
 
     /// Every shape of unfinished link and label the flowchart lexer can see is
-    /// named at the line it starts on, not at the header.
-    func testEveryUnfinishedFlowchartTailIsNamedAtItsOwnLine() {
+    /// withheld from the line its statement starts on: the header alone is the
+    /// candidate, and the tail is the text the author wrote from there on.
+    func testEveryUnfinishedFlowchartTailIsWithheldAtItsOwnLine() throws {
         let tails = ["A -->", "A ---", "A -.->", "A --o", "A ==>", "A -->|label|",
                      "A & -->", "A[\"Ti", "A -- text", "A -->|lab"]
         for tail in tails {
             let analysis = MermaidParser.analyzePreview("flowchart TD\n\(tail)")
-            XCTAssertEqual(analysis.verdict, .unsafe, tail)
-            XCTAssertEqual(analysis.diagnostics.count, 2, tail)
-            XCTAssertEqual(analysis.diagnostics[0].severity, .error, tail)
-            XCTAssertEqual(analysis.diagnostics[1].line, 2, tail)
-            XCTAssertEqual(analysis.diagnostics[1].severity, .note, tail)
-            XCTAssertTrue(analysis.diagnostics[1].message.contains("unfinished statement"),
-                          "\(tail): \(analysis.diagnostics[1].message)")
+            XCTAssertEqual(analysis.verdict, .prefix, tail)
+            XCTAssertEqual(edges(analysis.diagram), [], tail)
+            let pending = try XCTUnwrap(analysis.pending, tail)
+            XCTAssertEqual(pending.text, tail, tail)
+            XCTAssertEqual(pending.startLine, 2, tail)
+            XCTAssertEqual(pending.startUTF8Offset, "flowchart TD\n".utf8.count, tail)
+            XCTAssertEqual(analysis.diagnostics, [
+                .init(severity: .note, line: 1,
+                      message: "the flowchart has no nodes, so there's nothing to draw; it renders empty"),
+            ], tail)
         }
     }
 
     /// An unclosed label that swallowed earlier statements is one unfinished
-    /// statement from the opener's line, the same rule the design settles for a
-    /// withheld tail.
-    func testAnUnclosedLabelIsNamedFromItsOpeningLine() {
+    /// statement from the opener's line: everything before it — here just the
+    /// header — is the candidate.
+    func testAnUnclosedLabelWithholdsFromItsOpeningLine() throws {
         let analysis = MermaidParser.analyzePreview("flowchart TD\nA[\"Hello] --> B\nB -->")
-        XCTAssertEqual(analysis.verdict, .unsafe)
-        XCTAssertEqual(analysis.diagnostics.map(\.line), [1, 2])
-        XCTAssertEqual(analysis.diagnostics[1].message,
-                       "unfinished statement 'A[\"Hello] --> B\nB -->'; the source ends before it does")
+        XCTAssertEqual(analysis.verdict, .prefix)
+        XCTAssertEqual(edges(analysis.diagram), [])
+        let pending = try XCTUnwrap(analysis.pending)
+        XCTAssertEqual(pending.text, "A[\"Hello] --> B\nB -->")
+        XCTAssertEqual(pending.startLine, 2)
+        XCTAssertEqual(pending.startUTF8Offset, "flowchart TD\n".utf8.count)
     }
 
-    /// A statement that is unreadable rather than unfinished is not named as a
-    /// tail: the parser can justify "wrong" and cannot justify "unfinished", and
-    /// an empty `&` endpoint reads the same as a typo.
-    func testAnUnreadableStatementIsNotNamedAsUnfinished() {
+    /// A statement that is unreadable rather than unfinished is not withheld:
+    /// the parser can justify "wrong" and cannot justify "unfinished", and an
+    /// empty `&` endpoint reads the same as a typo.
+    func testAnUnreadableStatementIsNotWithheldAsATail() {
         for source in ["flowchart TD\n@@@\n", "flowchart TD\nA --> B &\n", "flowchart TD\nend"] {
             let analysis = MermaidParser.analyzePreview(source)
+            XCTAssertNil(analysis.pending, "\(source): \(analysis.diagnostics)")
             XCTAssertFalse(analysis.diagnostics.contains { $0.message.contains("unfinished statement") },
                            "\(source): \(analysis.diagnostics)")
         }
     }
 
-    /// A `;`-separated statement is named on its own, at the physical line it
-    /// shares with the statements before it.
-    func testASemicolonSeparatedTailIsNamedAsItsOwnStatement() {
+    /// A `;`-separated statement is withheld on its own, from the character it
+    /// starts at on the physical line it shares with the statements before it.
+    func testASemicolonSeparatedTailIsWithheldMidLine() throws {
         let analysis = MermaidParser.analyzePreview("flowchart TD; B -->")
-        XCTAssertEqual(analysis.verdict, .unsafe)
-        XCTAssertEqual(analysis.diagnostics.last, .init(
-            severity: .note, line: 1,
-            message: "unfinished statement 'B -->'; the source ends before it does"))
+        XCTAssertEqual(analysis.verdict, .prefix)
+        XCTAssertEqual(edges(analysis.diagram), [])
+        let pending = try XCTUnwrap(analysis.pending)
+        XCTAssertEqual(pending.text, "B -->")
+        XCTAssertEqual(pending.startLine, 1)
+        XCTAssertEqual(pending.startUTF8Offset, "flowchart TD; ".utf8.count)
+    }
+
+    /// A `;` inside a label is a label's character, not a statement boundary: it
+    /// neither splits the label off the candidate nor moves where the tail
+    /// starts.
+    func testASemicolonInsideALabelIsNotAStatementBoundary() throws {
+        let analysis = MermaidParser.analyzePreview("flowchart TD\nA[\"a; b\"] --> B; B -->")
+        XCTAssertEqual(analysis.verdict, .prefix)
+        XCTAssertEqual(edges(analysis.diagram), ["A->B"])
+        let pending = try XCTUnwrap(analysis.pending)
+        XCTAssertEqual(pending.text, "B -->")
+        XCTAssertEqual(pending.startLine, 2)
+        XCTAssertEqual(pending.startUTF8Offset, "flowchart TD\nA[\"a; b\"] --> B; ".utf8.count)
+    }
+
+    /// A label a line leaves open folds the next line into one statement, as
+    /// mermaid reads it, so a tail after a folded label starts after it.
+    func testATailAfterAFoldedLabelStartsAfterIt() throws {
+        let analysis = MermaidParser.analyzePreview("flowchart TD\nA[\"one\ntwo\"] --> B\nB -->")
+        XCTAssertEqual(analysis.verdict, .prefix)
+        XCTAssertEqual(edges(analysis.diagram), ["A->B"])
+        XCTAssertEqual(try XCTUnwrap(analysis.pending).text, "B -->")
+        XCTAssertEqual(try XCTUnwrap(analysis.pending).startLine, 4)
+    }
+
+    /// An unclosed block is not withheld: a `subgraph` without its `end` is a
+    /// documented limitation of this milestone, not a promise, and calling it a
+    /// tail would be a guess about a boundary the lexer does not read.
+    func testAnUnclosedBlockIsNotWithheld() throws {
+        let source = "flowchart TD\n  subgraph S\n    A --> B"
+        let analysis = MermaidParser.analyzePreview(source)
+        XCTAssertEqual(analysis.verdict, .complete)
+        XCTAssertNil(analysis.pending)
+        XCTAssertEqual(analysis.diagnostics, MermaidParser.diagnose(source))
     }
 
     /// Dialects without a boundary table claim no tail: their half-written last
@@ -258,14 +372,18 @@ final class PreviewAnalysisTests: XCTestCase {
     }
 
     /// Metadata describes the source, so it survives a body nothing can be drawn
-    /// from — the gap `parseWithMetadata` has and this call closes.
+    /// from — the gap `parseWithMetadata` has and this call closes — whether the
+    /// body is wrong or still arriving.
     func testMetadataSurvivesABodyThatDrawsNothing() {
-        let source = "---\ntitle: T\n---\nflowchart TD\nA --"
-        let analysis = MermaidParser.analyzePreview(source)
-        XCTAssertEqual(analysis.verdict, .unsafe)
-        XCTAssertNil(MermaidParser.parseWithMetadata(source))
-        XCTAssertEqual(analysis.metadata.title, "T")
-        XCTAssertEqual(analysis.metadata, MermaidParser.metadata(in: source))
+        let sources = ["---\ntitle: T\n---\nflowchart TD\n@@@",
+                       "---\ntitle: T\n---\nflowchart TD\nA --"]
+        for source in sources {
+            let analysis = MermaidParser.analyzePreview(source)
+            XCTAssertNotEqual(analysis.verdict, .complete, source)
+            XCTAssertNil(MermaidParser.parseWithMetadata(source), source)
+            XCTAssertEqual(analysis.metadata.title, "T", source)
+            XCTAssertEqual(analysis.metadata, MermaidParser.metadata(in: source), source)
+        }
     }
 
     /// `metadata` is what `metadata(in:)` reports for the same text, even where
@@ -334,20 +452,37 @@ final class PreviewAnalysisTests: XCTestCase {
         }
     }
 
+    /// A snapshot with a tail analyses exactly one shorter prefix — the one the
+    /// tail starts at — so the cost is one parse of the full text and one of the
+    /// prefix, however many complete statements come before the tail.
+    func testATailAnalysesOnePrefixNotEveryOne() {
+        let source = "flowchart TD\nA --> B\nB --> C\nC --> D\nD -->"
+        XCTAssertEqual(MermaidParser.analyzePreview(source).pending?.text, "D -->")
+        XCTAssertEqual(chartParses { _ = MermaidParser.analyzePreview(source) }, 2, source)
+    }
+
     /// Every call is a fresh analysis of the text it is handed: an append, an
     /// edit, a deletion and a paste are reflected immediately, and no earlier
     /// request can color a later one.
     func testEverySnapshotIsAFreshAnalysisOfItsOwnText() {
         let first = "flowchart TD\nA --> B\n"
         let appended = first + "B --> C\n"
+        let typed = first + "B -->"
         let edited = "flowchart TD\nA --> D\n"
         let deleted = "flowchart TD\n"
+        let pasted = "flowchart TD\nA --> B\nB --> C\nC[\"one"
 
         let firstSnapshot = MermaidParser.analyzePreview(first)
         XCTAssertEqual(edges(MermaidParser.analyzePreview(appended).diagram), ["A->B", "B->C"])
+        XCTAssertEqual(edges(MermaidParser.analyzePreview(typed).diagram), ["A->B"])
+        XCTAssertEqual(MermaidParser.analyzePreview(typed).pending?.text, "B -->")
         XCTAssertEqual(edges(MermaidParser.analyzePreview(edited).diagram), ["A->D"])
         XCTAssertEqual(edges(MermaidParser.analyzePreview(deleted).diagram), [])
-        XCTAssertEqual(MermaidParser.analyzePreview(first), firstSnapshot)
+        XCTAssertEqual(edges(MermaidParser.analyzePreview(pasted).diagram), ["A->B", "B->C"])
+        XCTAssertEqual(MermaidParser.analyzePreview(pasted).pending?.text, "C[\"one")
+        XCTAssertEqual(MermaidParser.analyzePreview(pasted).pending?.startLine, 4)
+        XCTAssertEqual(MermaidParser.analyzePreview(first), firstSnapshot,
+                       "a later request does not color an earlier text")
         XCTAssertEqual(MermaidParser.analyzePreview(deleted), MermaidParser.analyzePreview(deleted))
     }
 }

@@ -83,12 +83,16 @@ extension MermaidParser {
     /// }
     /// ```
     ///
-    /// What it does not do yet is withhold an unfinished flowchart tail:
-    /// `flowchart TD\nA --> B\nB -->` draws the first edge and reports the
-    /// half-typed second as a `.note` at its own line, so the earlier prefix is
-    /// never handed back as if nothing were missing. The `.prefix` verdict and
-    /// the `Pending` tail above are the settled shape of that step; no analysis
-    /// returns them yet.
+    /// What it withholds, and what it doesn't: a flowchart whose source ends
+    /// inside a label or a link with no destination (`flowchart TD\nA --> B\nB -->`)
+    /// comes back as `.prefix` — `diagram` is the parse of everything before the
+    /// tail, so the first edge stays drawable, and `pending` is the tail exactly
+    /// as written for the host to show as still arriving. A tail is withheld
+    /// only where the flowchart lexer can see that the statement never reached a
+    /// boundary; every other dialect gets an ordinary `.complete` or `.unsafe`
+    /// and never a `.prefix`, because an unsupported recovery is not proof of
+    /// completeness. Nothing is trimmed, re-wrapped or synthesized to make a
+    /// tail close.
     public static func analyzePreview(_ source: String) -> PreviewAnalysis {
         // Metadata describes the source and not the diagram, so it is reported
         // even when nothing can be drawn — where `parseWithMetadata` returns nil
@@ -116,6 +120,30 @@ extension MermaidParser {
 
         let normalized = normalizedLineEndings(source)
         let analysis = sourceAnalysis(normalized)
+        // An unfinished flowchart tail is withheld, not reported as an error:
+        // the candidate is the parse of everything before it, and the tail is
+        // handed back as the exact suffix of the source the host is still
+        // typing. One shorter prefix is analysed — the one the tail starts at —
+        // never every prefix on the way. A prefix that draws nothing leaves the
+        // snapshot unsafe, so a cap it trips is reported rather than hidden.
+        if let tail = unfinishedFlowchartStatement(in: analysis.content) {
+            // `written` ends where the tail begins, so its last line's start is
+            // the column the tail starts at — a `;`-separated statement begins
+            // mid-line, and an unfinished label on its own line at column 0.
+            let written = String(normalized.prefix(tail.offset))
+            let column = written.count - (written.lastIndex(of: "\n").map {
+                written.distance(from: written.startIndex, to: $0) + 1
+            } ?? 0)
+            let drawn = sourceAnalysis(written)
+            if let diagram = drawn.diagram {
+                let start = sourceIndex(line: tail.line, column: column, in: source)
+                let pending = PreviewAnalysis.Pending(
+                    text: String(source[start...]), startLine: tail.line,
+                    startUTF8Offset: source.utf8.distance(from: source.startIndex, to: start))
+                return PreviewAnalysis(verdict: .prefix, diagram: diagram, metadata: metadata,
+                                       diagnostics: drawn.notes, pending: pending)
+            }
+        }
         if let diagram = analysis.diagram {
             return PreviewAnalysis(verdict: .complete, diagram: diagram, metadata: metadata,
                                    diagnostics: analysis.notes, pending: nil)
@@ -139,7 +167,7 @@ extension MermaidParser {
     /// half-written last statement without a diagnostic and has no boundary
     /// table, so nothing is claimed about its tail: an unsupported recovery is
     /// not proof of completeness.
-    static func unfinishedTailNotes(in content: [(text: String, line: Int)]) -> [ParseDiagnostic] {
+    static func unfinishedTailNotes(in content: [(text: String, line: Int, offset: Int)]) -> [ParseDiagnostic] {
         guard let statement = unfinishedFlowchartStatement(in: content) else { return [] }
         let written = statement.text.count > 60
             ? String(statement.text.prefix(57)) + "…"
@@ -149,6 +177,7 @@ extension MermaidParser {
     }
 
     /// The statement the source ends inside, with the 1-based line it starts on
+    /// and the character offset into the analysed source where its text begins
     /// — a label it never closed (`A["Ti`, `A -->|lab`, `A -- text`) or a link
     /// with no destination (`A -->`, `A ---`, `A -.->`, `A -->|label|`).
     ///
@@ -156,23 +185,68 @@ extension MermaidParser {
     /// anywhere else (`@@@`, `A --> B &`) is one the parser can justify calling
     /// unreadable, not one it can justify calling unfinished — and nil for every
     /// dialect but flowchart, which has no boundary table here.
-    static func unfinishedFlowchartStatement(in content: [(text: String, line: Int)]) -> (text: String, line: Int)? {
+    static func unfinishedFlowchartStatement(in content: [(text: String, line: Int, offset: Int)])
+        -> (text: String, line: Int, offset: Int)? {
         guard let header = content.first,
               header.text.hasPrefix("graph") || header.text.hasPrefix("flowchart") else { return nil }
         // The source as the flowchart parsers read it: a line folds into the
         // statement whose label it leaves open, and `;` splits one line into
         // several statements, only the last of which can still be open.
-        var statements: [(text: String, line: Int, unclosed: Bool)] = []
+        var statements: [(text: String, line: Int, offset: Int, unclosed: Bool)] = []
         for line in joinedFlowchartLines(content.map(\.text)) {
             let texts = flowchartStatements(line.text)
-            for (offset, text) in texts.enumerated() {
-                statements.append((text: text, line: content[line.line].line,
-                                   unclosed: offset == texts.count - 1 && line.unclosed))
+            // Where each statement sits in the joined text, so the last one can
+            // point at the character that begins it: a statement after a `;`
+            // starts mid-line, and a folded line's later statements are found
+            // in it, in order.
+            var cursor = line.text.startIndex
+            var offsets: [Int] = []
+            for text in texts {
+                let found = line.text.range(of: text, range: cursor..<line.text.endIndex)
+                offsets.append(line.text.distance(from: line.text.startIndex,
+                                                  to: found?.lowerBound ?? cursor))
+                cursor = found?.upperBound ?? cursor
+            }
+            // The `\n`s the lexer joined across, so a position in the joined
+            // text lands on the source line it was written on.
+            let breaks = line.text.enumerated().compactMap { $0.element == "\n" ? $0.offset : nil }
+            for (index, text) in texts.enumerated() {
+                let position = offsets[index]
+                let folded = breaks.prefix(while: { $0 < position }).count
+                let physical = content[line.line + folded]
+                let column = folded == 0 ? position : position - (breaks[folded - 1] + 1)
+                statements.append((text: text, line: physical.line, offset: physical.offset + column,
+                                   unclosed: index == texts.count - 1 && line.unclosed))
             }
         }
         guard let last = statements.last else { return nil }
-        if last.unclosed { return (last.text, last.line) }
-        return endsInBareLink(flowchartSyntax(last.text)) ? (last.text, last.line) : nil
+        if last.unclosed { return (last.text, last.line, last.offset) }
+        return endsInBareLink(flowchartSyntax(last.text))
+            ? (last.text, last.line, last.offset) : nil
+    }
+
+    /// The index in the source as written of the tail's first character: the
+    /// normalized text keeps a line's characters, so the same line and column
+    /// point at the same character in `source` — a CRLF source only loses a
+    /// `\r` that no column reaches.
+    private static func sourceIndex(line: Int, column: Int, in source: String) -> String.Index {
+        var index = source.startIndex
+        var current = 1
+        // `\r\n` is one Character in Swift, and one line break here, as it is
+        // for `normalizedLineEndings`.
+        let breaks: Set<Character> = ["\r\n", "\r", "\n"]
+        while current < line, index < source.endIndex {
+            let character = source[index]
+            index = source.index(after: index)
+            if breaks.contains(character) { current += 1 }
+        }
+        var remaining = column
+        while remaining > 0, index < source.endIndex,
+              !breaks.contains(source[index]) {
+            index = source.index(after: index)
+            remaining -= 1
+        }
+        return index
     }
 
     /// Whether a statement's syntax stops at a link with nothing after it — the

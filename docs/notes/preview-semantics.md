@@ -272,9 +272,10 @@ Metadata behavior:
     of once for the diagram and again for the notes; `parse`/`diagnose` output
     is byte-identical, `PreviewAnalysisTests.testASnapshotParsesItsChartOnce`
     counts the parses.
-  - `.prefix` and `Pending` are declared as settled, but **no analysis produces
-    them yet**: an unfinished flowchart tail is still `.complete` + today's
-    `.note` when a chart draws, and `.unsafe` when nothing does.
+  - `.prefix` and `Pending` are declared as settled, but **#151 produced
+    neither**: an unfinished flowchart tail stayed `.complete` + today's
+    `.note` when a chart drew, and `.unsafe` when nothing did. #152 now returns
+    `.prefix` + `pending` for exactly those tails and changes nothing else.
   - for `.unsafe`, the rejected snapshot reports `diagnose`'s error *and* one
     `.note` per statement the source ends inside, at its own line:
     `unfinished statement 'A -->'; the source ends before it does`. Detection
