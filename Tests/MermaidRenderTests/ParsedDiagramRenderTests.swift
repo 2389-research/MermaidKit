@@ -24,6 +24,18 @@ final class ParsedDiagramRenderTests: XCTestCase {
         #endif
     }
 
+    /// The narration an image carries: NSImage's `accessibilityDescription`
+    /// (and the Silica image's twin) on the desktop backends, UIKit's
+    /// main-actor `accessibilityLabel` on iOS/Catalyst — where a synchronous
+    /// test method runs on the main thread and so sees what the renderer set.
+    private func narration(of image: PlatformImage) -> String? {
+        #if os(macOS) || canImport(SilicaCairo)
+        return image.accessibilityDescription
+        #else
+        return MainActor.assumeIsolated { image.accessibilityLabel }
+        #endif
+    }
+
     /// A model renders off the calling thread at exactly the size the sync
     /// diagram path and the async/sync source paths produce.
     func testAsyncDiagramMatchesSyncAndSourcePaths() async throws {
@@ -82,14 +94,15 @@ final class ParsedDiagramRenderTests: XCTestCase {
                        "metadata title doubled the dialect's own title")
     }
 
-    #if os(macOS) || canImport(SilicaCairo)
     /// A bare model is labelled with exactly the existing diagram narration —
     /// the `altText(diagram:)` a host would ask for — and metadata puts the
-    /// author's own accTitle/accDescr first, as `altText(source:)` does.
+    /// author's own accTitle/accDescr first, as `altText(source:)` does. Every
+    /// backend labels the sync render: AppKit's `accessibilityDescription`,
+    /// Silica's, and UIKit's main-actor `accessibilityLabel`.
     func testAccessibilityDescriptionFollowsMetadata() throws {
         let bare = try XCTUnwrap(MermaidParser.parse(flowchartSource))
         let bareImage = try XCTUnwrap(MermaidRenderer.image(diagram: bare, theme: theme))
-        XCTAssertEqual(bareImage.accessibilityDescription, MermaidRenderer.altText(diagram: bare))
+        XCTAssertEqual(narration(of: bareImage), MermaidRenderer.altText(diagram: bare))
 
         let source = """
         flowchart TD
@@ -102,13 +115,41 @@ final class ParsedDiagramRenderTests: XCTestCase {
         XCTAssertNotNil(metadata.accessibilityDescription)
         let image = try XCTUnwrap(
             MermaidRenderer.image(diagram: diagram, theme: theme, metadata: metadata))
-        let description = try XCTUnwrap(image.accessibilityDescription)
+        let description = try XCTUnwrap(narration(of: image))
         XCTAssertEqual(description, try XCTUnwrap(MermaidRenderer.altText(source: source)),
                        "metadata must reach the image's accessibility description")
         XCTAssertTrue(description.hasPrefix("Deploy pipeline."), "accTitle must lead: \(description)")
         XCTAssertTrue(description.contains("Two boxes joined by an arrow"),
                       "accDescr must be present: \(description)")
         XCTAssertNotEqual(description, MermaidRenderer.altText(diagram: diagram))
+    }
+
+    #if canImport(UIKit) && !os(macOS)
+    /// The async parsed-model render is labelled too. Its render runs on a
+    /// detached thread where UIKit's main-actor `accessibilityLabel` can't be
+    /// touched, so the narration is applied on the main actor before the image
+    /// is handed back — the async path must not return a silent image.
+    @MainActor
+    func testAsyncDiagramRenderIsLabelledOnUIKit() async throws {
+        let source = """
+        flowchart TD
+            accTitle: Deploy pipeline
+            accDescr: Two boxes joined by an arrow.
+            A[Start] --> B[End]
+        """
+        let (diagram, metadata) = try parsed(source)
+        let rendered = await MermaidRenderer.renderImage(
+            diagram: diagram, theme: theme, spacing: .regular, metadata: metadata)
+        let image = try XCTUnwrap(rendered)
+        let expected = try XCTUnwrap(MermaidRenderer.altText(source: source))
+        XCTAssertEqual(image.accessibilityLabel, expected,
+                       "the async model render must carry the metadata narration")
+
+        // A bare model still gets the structural narration, like the sync path.
+        let bare = try XCTUnwrap(MermaidParser.parse(flowchartSource))
+        let renderedBare = await MermaidRenderer.renderImage(diagram: bare, theme: theme)
+        let bareImage = try XCTUnwrap(renderedBare)
+        XCTAssertEqual(bareImage.accessibilityLabel, MermaidRenderer.altText(diagram: bare))
     }
     #endif
 
@@ -135,6 +176,24 @@ final class ParsedDiagramRenderTests: XCTestCase {
         let explicit = try XCTUnwrap(explicitRender)
         let defaulted = try XCTUnwrap(defaultRender)
         XCTAssertEqual(defaulted.size, explicit.size)
+    }
+
+    /// A caller that is already cancelled gets nil from both async overloads.
+    /// Each checks cancellation on entry, before its detached task exists: a
+    /// fresh detached task owns an unset cancellation state, so without that
+    /// check a render can finish before the caller's cancel is forwarded and an
+    /// image comes back where the API promises nil.
+    func testAlreadyCancelledCallerGetsNil() async throws {
+        let (diagram, _) = try parsed(flowchartSource)
+        let theme = theme, source = flowchartSource
+        let cancelled = await Task { () -> (source: Bool, model: Bool) in
+            withUnsafeCurrentTask { $0?.cancel() }
+            let fromSource = await MermaidRenderer.renderImage(source: source, theme: theme)
+            let fromModel = await MermaidRenderer.renderImage(diagram: diagram, theme: theme)
+            return (fromSource == nil, fromModel == nil)
+        }.value
+        XCTAssertTrue(cancelled.source, "a cancelled caller must get nil from the source path")
+        XCTAssertTrue(cancelled.model, "a cancelled caller must get nil from the model path")
     }
 }
 #endif

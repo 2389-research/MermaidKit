@@ -48,12 +48,19 @@ public enum MermaidRenderer {
     /// ~25 ms rasterized). Shares the sync API's render cache. Deliberately
     /// NOT an overload of `image`: a same-name async twin silently captures
     /// every call in async contexts, making the cheap sync cache-hit path
-    /// unreachable there. Cancellation is cooperative: the detached task
-    /// checks it once, before it renders, so a caller cancelled before that
-    /// point returns nil, while a cancel arriving mid-render can't interrupt
-    /// the raster (under ~25 ms) and still yields the image.
+    /// unreachable there. Cancellation is cooperative: it is checked on entry,
+    /// before the detached task exists, and again inside the task before it
+    /// renders, so a caller cancelled before either check returns nil, while a
+    /// cancel arriving mid-render can't interrupt the raster (under ~25 ms) and
+    /// still yields the image.
     public static func renderImage(source: String, theme: DiagramTheme,
                                    spacing: DiagramSpacing = .regular) async -> sending PlatformImage? {
+        // Both checks are needed. This one closes the start-up window: a fresh
+        // detached task owns its own (unset) cancellation state, so it can pass
+        // its check and render before `withTaskCancellationHandler` forwards
+        // the caller's cancel — and an already-cancelled caller would then get
+        // an image the contract says it must not.
+        guard !Task.isCancelled else { return nil }
         // NSImage's Sendable conformance is explicitly unavailable, so the
         // image crosses the task boundary in a transfer box. This is sound:
         // the value is either freshly rendered in this task or a fresh COPY
@@ -120,20 +127,34 @@ public enum MermaidRenderer {
                                    spacing: DiagramSpacing = .regular,
                                    metadata: DiagramMetadata = DiagramMetadata()) async
         -> sending PlatformImage? {
+        // Same entry check as the source path: a caller already cancelled gets
+        // nil instead of a fresh detached task that could render before the
+        // cancel is forwarded.
+        guard !Task.isCancelled else { return nil }
         // Same transfer box as the source path: NSImage isn't Sendable, and the
         // image here is freshly rendered in this task, so the box holds the
-        // only reference.
+        // only reference. It is also what lets the UIKit label below run on the
+        // main actor — `PlatformImage` itself can't cross into that closure.
         struct Transfer: @unchecked Sendable { let image: PlatformImage? }
         let task = Task.detached(priority: .userInitiated) { () -> Transfer in
             guard !Task.isCancelled else { return Transfer(image: nil) }
             return Transfer(image: image(diagram: diagram, theme: theme,
                                          spacing: spacing, metadata: metadata))
         }
-        return await withTaskCancellationHandler {
-            await task.value.image
+        let rendered = await withTaskCancellationHandler {
+            await task.value
         } onCancel: {
             task.cancel()
         }
+        #if canImport(UIKit) && !os(macOS)
+        // `UIImage.accessibilityLabel` is @MainActor, and this render ran on a
+        // detached thread, so the narration the sync path applies on the main
+        // thread is applied here — after the render, before the image is
+        // handed back — instead of returning an unlabelled image.
+        let narration = MermaidAltText.describe(diagram, metadata: metadata)
+        await MainActor.run { rendered.image?.accessibilityLabel = narration }
+        #endif
+        return rendered.image
     }
 
     /// Renders an already-parsed diagram (e.g. from `DOTParser`) to a native
@@ -144,7 +165,10 @@ public enum MermaidRenderer {
     /// becomes the caption band (unless the dialect draws its own title) and its
     /// `accTitle:`/`accDescr:` lead the image's accessibility description. A
     /// bare model — the default — draws no caption and is described by its
-    /// generated structural narration alone.
+    /// generated structural narration alone. On UIKit that narration lands on
+    /// the image's `accessibilityLabel` when the call is made from the main
+    /// thread (UIKit's label is main-actor isolated); use
+    /// ``renderImage(diagram:theme:spacing:metadata:)`` from any other thread.
     public static func image(diagram: MermaidDiagram, theme: DiagramTheme,
                              spacing: DiagramSpacing = .regular,
                              metadata: DiagramMetadata = DiagramMetadata()) -> PlatformImage? {

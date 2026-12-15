@@ -417,9 +417,27 @@ enum DiagramRenderer {
                 draw(rendererContext.cgContext)
             }
         }
+        // UIImage's accessibilityLabel is @MainActor (NSImage's
+        // accessibilityDescription is not), so a label is set only where UIKit
+        // allows one — a render already on the main thread, which is the
+        // SwiftUI/UIKit call site. Off-thread callers go through
+        // `MermaidRenderer.renderImage(diagram:…)`, which applies it on the
+        // main actor after the detached render instead of dropping it.
+        applyNarrationIfOnMainActor(MermaidAltText.describe(diagram, metadata: metadata), to: image)
         #endif
         return image
     }
+
+    #if canImport(UIKit) && !os(macOS)
+    /// Sets a UIKit image's accessibility label from nonisolated render code:
+    /// the label is `@MainActor`, so this labels the image when the caller is
+    /// already on the main thread and does nothing otherwise, rather than
+    /// assuming an isolation UIKit doesn't guarantee.
+    static func applyNarrationIfOnMainActor(_ narration: String, to image: PlatformImage) {
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { image.accessibilityLabel = narration }
+    }
+    #endif
 
     static func attachmentString(source: String, theme: DiagramTheme,
                                  spacing: DiagramSpacing = .regular) -> NSAttributedString? {
